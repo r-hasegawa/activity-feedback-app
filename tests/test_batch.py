@@ -4,7 +4,7 @@ from datetime import datetime
 import pytest
 
 from feedback_app import paths
-from feedback_app.batch import DONE, ERROR, MAKING, NO_DATA, PENDING, BatchSession
+from feedback_app.batch import DONE, ERROR, FINISHED, MAKING, NO_DATA, PENDING, READING, AlreadyDone, BatchSession, Busy, STATE_FILE
 from feedback_app.rawdata import DAY_BYTES, RawFile
 from feedback_app.report.template import load_template
 from feedback_app.roster import RosterError, load_roster, write_blank
@@ -107,3 +107,95 @@ def test_batch_flow(out):
     s2 = BatchSession(roster, tpl, True, SensorLedger(out / "sensors.csv"))
     assert s2.rows["2"].status in (DONE, NO_DATA) and s2.rows["1"].status == ERROR
     s2.close()
+
+
+def _done_session(out, rows):
+    """管理番号 1 と 2 の人を完了させて閉じた名簿。"""
+    led = SensorLedger(out / "sensors.csv")
+    led.register("1", "11110001")
+    led.register("2", "11110002")
+    roster = _roster(out / "名簿.csv", rows)
+    tpl = load_template(paths.assets_dir() / "templates" / "sample")
+    s = BatchSession(roster, tpl, True, led)
+    for serial in ("11110001", "11110002"):
+        assert s.should_extract(serial, 1)[0]
+        s.extracted(_raw(serial), 1)
+    _wait(s)
+    s.close()
+    return roster, tpl
+
+
+def test_reopen_same_name_roster_with_other_people(out):
+    roster, tpl = _done_session(out, ["1,山田 太郎,,1960/4/1,男性,165,60", "2,佐藤 花子,,1970/1/1,女性,150,48",
+                                      "3,鈴木 一郎,,1980/2/2,男性,170,70"])
+    state = (out / "output" / "まとめて作成" / "名簿" / STATE_FILE)
+    before = state.read_text(encoding="utf-8")
+    # 1 は別人、2 は空白の違いだけ (同じ人)、3 はまだなので比べない
+    _roster(roster, ["1,田中 次郎,,1960/4/1,男性,165,60", "2,佐藤花子,,1970/1/1,女性,150,48",
+                     "3,高橋 三郎,,1990/3/3,男性,170,70"])
+    s = BatchSession(roster, tpl, True, SensorLedger(out / "sensors.csv"))
+    assert [(m.number, m.saved_name, m.name) for m in s.mismatches] == [("1", "山田 太郎", "田中 次郎")]
+    assert s.rows["1"].status == PENDING and s.rows["2"].status in FINISHED
+    assert state.read_text(encoding="utf-8") == before   # 決めるまで記録は書き換えない
+    s.close()   # 「やめて名簿を確かめる」
+
+    # 「違う人の記録だけ消して『まだ』から始める」
+    s = BatchSession(roster, tpl, True, SensorLedger(out / "sensors.csv"))
+    assert s.discard_mismatches() == 1 and not s.mismatches
+    assert (s.folder / "PDF" / "001_山田_太郎.pdf").exists()   # 前の人の PDF は残す
+    assert s.should_extract("11110001", 1)[0]                  # 新しい人として抽出できる
+    s.close()
+
+
+def test_reopen_with_birthdate_changed_for_everyone(out):
+    roster, tpl = _done_session(out, ["1,山田 太郎,,1960/4/1,男性,165,60", "2,佐藤 花子,,1970/1/1,女性,150,48"])
+    _roster(roster, ["1,山田 太郎,,1961/4/1,男性,165,60", "2,佐藤 花子,,1971/1/1,女性,150,48"])
+    s = BatchSession(roster, tpl, True, SensorLedger(out / "sensors.csv"))
+    assert sorted(m.number for m in s.mismatches) == ["1", "2"]
+    s.discard_mismatches()
+    assert all(r.status == PENDING for r in s.rows.values())
+    s.close()
+    s = BatchSession(roster, tpl, True, SensorLedger(out / "sensors.csv"))   # 消した後は聞かれない
+    assert not s.mismatches
+    s.close()
+
+
+def test_state_without_names_is_carried_over(out):
+    """照らし合わせを入れる前の記録 (氏名・生年月日なし) は、そのまま引き継ぐ。"""
+    roster, tpl = _done_session(out, ["1,山田 太郎,,1960/4/1,男性,165,60", "2,佐藤 花子,,1970/1/1,女性,150,48"])
+    state = out / "output" / "まとめて作成" / "名簿" / STATE_FILE
+    import json
+    data = json.loads(state.read_text(encoding="utf-8"))
+    for row in data["rows"].values():
+        row.pop("name"), row.pop("birth")
+    state.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    s = BatchSession(roster, tpl, True, SensorLedger(out / "sensors.csv"))
+    assert not s.mismatches and s.rows["1"].status in FINISHED
+    s.close()
+
+
+def test_assign_unassigned_sensor_to_finished_person(out):
+    roster, tpl = _done_session(out, ["1,山田 太郎,,1960/4/1,男性,165,60", "2,佐藤 花子,,1970/1/1,女性,150,48"])
+    led = SensorLedger(out / "sensors.csv")
+    s = BatchSession(roster, tpl, True, led)
+    assert s.should_extract("33330003", 2)[0]
+    s.extracted(_raw("33330003"), 2)
+
+    with pytest.raises(AlreadyDone, match="山田 太郎"):
+        s.assign("33330003", "1")
+    assert led.number_of("33330003") is None and "33330003" in s.unassigned   # 断れば何も変わらない
+    with pytest.raises(SensorError):            # 管理番号 1 は別のセンサで台帳にある
+        s.assign("33330003", "1", overwrite=True)
+    s.assign("33330003", "1", replace=True, overwrite=True)
+    _wait(s)
+    assert "33330003" not in s.unassigned
+    assert s.rows["1"].serial == "33330003" and s.rows["1"].status in FINISHED
+
+    # 抽出中の人には割り当てられない
+    s.redo("2")
+    assert s.should_extract("11110002", 1)[0] and s.rows["2"].status == READING
+    assert s.should_extract("44440004", 2)[0]
+    s.extracted(_raw("44440004"), 2)
+    with pytest.raises(Busy):
+        s.assign("44440004", "2", overwrite=True)
+    s.close()

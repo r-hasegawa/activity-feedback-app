@@ -62,6 +62,18 @@ def _hex(data: bytes) -> str:
     return " ".join(f"{b:02X}" for b in data)
 
 
+def prepare() -> None:
+    """hidapi をメインスレッドで読み込んでおく (アプリの起動時に呼ぶ)。
+
+    macOS の hidapi は、最初に読み込んだスレッドに USB の見張りを結びつけ、終了時にそこで後片付けをする。
+    トレイの見張りや抽出のスレッドで初めて読み込むと、終了時にはそのスレッドが無く、アプリが落ちる。
+    """
+    try:
+        import hid  # noqa: F401
+    except ImportError:
+        pass  # 抽出するときに「見つかりません」と伝える
+
+
 class Tray:
     """USB 通信トレイとの送受信。"""
 

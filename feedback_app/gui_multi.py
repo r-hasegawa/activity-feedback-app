@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import paths
-from .batch import DONE, ERROR, FINISHED, MAKING, NO_DATA, PENDING, READING, BatchSession
+from .batch import DONE, ERROR, FINISHED, MAKING, NO_DATA, PENDING, READING, AlreadyDone, BatchSession, Busy, Mismatch
 from .roster import RosterError, write_blank
 from .sensors import SensorError, SensorLedger, normalize_number
 
@@ -172,6 +172,13 @@ class BatchTab(ttk.Frame):
         except RosterError as e:
             messagebox.showerror("名簿を読めません", str(e))
             return
+        if session.mismatches:
+            if not ask_mismatches(self, session.roster_path.name, session.mismatches):
+                session.close()
+                logging.info("名簿の中身が前回と違うため、開くのをやめました: %s", session.roster_path)
+                return
+            n = session.discard_mismatches()
+            self.app.log(f"前回と違う {n} 人の記録を消し、「まだ」から始めます (生データと PDF のファイルは残っています)")
         if self.session:
             self.session.close()
         self.session = session
@@ -279,14 +286,26 @@ class BatchTab(ttk.Frame):
                                       parent=self)
         if not text:
             return
-        try:
-            msg = s.assign(serial, text)
-        except SensorError as e:
-            if "数字" in str(e) or not messagebox.askyesno("確認", f"{e}\n\n台帳を書き換えて、この番号にしますか？"):
+        replace = overwrite = False
+        while True:   # 確認が要るたびに聞いて、よければ付け足して呼び直す
+            try:
+                normalize_number(text)
+                msg = s.assign(serial, text, replace=replace, overwrite=overwrite)
+                break
+            except Busy as e:
+                messagebox.showwarning("確認", str(e))
+                return
+            except AlreadyDone as e:
+                if not messagebox.askyesno("確認", f"{e}\n\n(いまの PDF は上書きされます。前の生データは残ります)"):
+                    return
+                overwrite = True
+            except SensorError as e:
                 if "数字" in str(e):
                     messagebox.showwarning("確認", str(e))
-                return
-            msg = s.assign(serial, text, replace=True)
+                    return
+                if not messagebox.askyesno("確認", f"{e}\n\n台帳を書き換えて、この番号にしますか？"):
+                    return
+                replace = True
         self.app.log(msg)
         self.refresh()
 
@@ -324,6 +343,48 @@ class BatchTab(ttk.Frame):
         if messagebox.askyesno("確認", f"完了した人の PDF を、テンプレート「{tpl.name}」で作り直しますか？"):
             n = s.remake_pdfs(tpl, self.app.correction.get())
             self.app.log(f"{n} 人分の PDF を作り直します")
+
+
+def ask_mismatches(parent, roster_name: str, mismatches: list[Mismatch]) -> bool:
+    """名簿の中身が前回の記録と違う人を一覧で見せる。True: 違う人の記録を消して続ける / False: やめる。"""
+    win = tk.Toplevel(parent)
+    win.title("名簿が前回と違います")
+    win.transient(parent.winfo_toplevel())
+    win.resizable(True, True)
+    ttk.Label(win, justify="left", wraplength=620, padding=(12, 12, 12, 6), text=(
+        f"「{roster_name}」は前にも開いた名簿ですが、次の {len(mismatches)} 人は、"
+        "同じ管理番号に前回とは違う人 (氏名か生年月日) が書かれています。\n"
+        "このまま前回の記録を使うと、別の人のデータで PDF ができてしまいます。")).pack(fill="x")
+    frame = ttk.Frame(win, padding=(12, 0))
+    frame.pack(fill="both", expand=True)
+    tree = ttk.Treeview(frame, columns=("no", "old", "new"), show="headings", height=min(12, len(mismatches)))
+    for col, text, width in (("no", "管理番号", 80), ("old", "前回の記録", 260), ("new", "今の名簿", 260)):
+        tree.heading(col, text=text)
+        tree.column(col, width=width, anchor="w")
+    for m in sorted(mismatches, key=lambda m: int(m.number)):
+        tree.insert("", "end", values=(m.number, f"{m.saved_name}  {m.saved_birth}", f"{m.name}  {m.birth}"))
+    bar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=bar.set)
+    tree.pack(side="left", fill="both", expand=True)
+    bar.pack(side="left", fill="y")
+    ttk.Label(win, justify="left", wraplength=620, padding=(12, 6), text=(
+        "・違う人の記録だけ消して「まだ」から始める: ほかの人の記録はそのまま続きから。"
+        "消した人の生データと PDF のファイルは残ります。\n"
+        "・やめて名簿を確かめる: 何も変えずに閉じます。")).pack(fill="x")
+    answer = {"ok": False}
+
+    def choose(ok):
+        answer["ok"] = ok
+        win.destroy()
+
+    btns = ttk.Frame(win, padding=12)
+    btns.pack(fill="x")
+    ttk.Button(btns, text="やめて名簿を確かめる", command=lambda: choose(False)).pack(side="right", padx=(6, 0))
+    ttk.Button(btns, text="違う人の記録だけ消して「まだ」から始める", command=lambda: choose(True)).pack(side="right")
+    win.protocol("WM_DELETE_WINDOW", lambda: choose(False))
+    win.grab_set()
+    win.wait_window()
+    return answer["ok"]
 
 
 # ====================================================================== センサの登録

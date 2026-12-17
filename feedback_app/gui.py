@@ -428,6 +428,7 @@ class App:
 def main():
     log_path = setup_logging()
     logging.info("start (log: %s)", log_path)
+    device.prepare()
     root = tk.Tk()
     App(root)
     root.mainloop()

@@ -9,6 +9,9 @@
     [管理番号]_[氏名]/                一人ずつの CSV・集計・PDF
     進行状況.json                     途中で閉じても続きから再開するための記録
 生データは 1人分のときと同じく output/rawData/ にも残す。
+
+作業は名簿のファイル名で見分ける。同じ名前で中身の違う名簿を開いたときに、別人の記録を
+引き継がないよう、記録には氏名と生年月日も残して名簿と照らし合わせる (mismatches)。
 """
 from __future__ import annotations
 
@@ -25,7 +28,7 @@ from . import paths, pipeline
 from .rawdata import RawFile
 from .report.template import Template
 from .roster import Entry, load_roster
-from .sensors import SensorLedger
+from .sensors import SensorLedger, normalize_number
 
 log = logging.getLogger(__name__)
 
@@ -38,12 +41,22 @@ NO_DATA = "完了 (データなし)"
 ERROR = "要対応"
 FINISHED = (DONE, NO_DATA)
 STATE_FILE = "進行状況.json"
+SAVED_KEYS = ("name", "birth", "status", "serial", "message", "raw_file", "pdf")
+
+
+class AlreadyDone(Exception):
+    """完了した人の管理番号を、別のセンサに割り当てようとした。"""
+
+
+class Busy(Exception):
+    """その人は抽出中か PDF 作成中なので、今は割り当てられない。"""
 
 
 @dataclass
 class Row:
     number: str
     name: str
+    birth: str = ""        # YYYY/MM/DD
     status: str = PENDING
     serial: str = ""
     message: str = ""
@@ -67,6 +80,20 @@ class Unassigned:
 
 
 @dataclass
+class Mismatch:
+    """記録と今の名簿で、同じ管理番号の人が違う。"""
+    number: str
+    saved_name: str
+    saved_birth: str
+    name: str
+    birth: str
+
+
+def _same_name(a: str, b: str) -> bool:
+    return "".join(a.split()) == "".join(b.split())   # 空白 (全角も) の違いは同じ人とみなす
+
+
+@dataclass
 class BatchSession:
     roster_path: Path
     template: Template
@@ -86,11 +113,13 @@ class BatchSession:
         width = max(3, max(len(e.number) for e in entries))
         self.width = width
         self.entries = {e.number: e for e in entries}
-        self.rows = {e.number: Row(e.number, e.person.name) for e in entries}
+        self.rows = {e.number: Row(e.number, e.person.name, e.person.birth.strftime("%Y/%m/%d")) for e in entries}
+        self.mismatches: list[Mismatch] = []
         self._jobs: queue.Queue = queue.Queue()
         self._load_state()
         self._worker = threading.Thread(target=self._pdf_loop, name="pdf", daemon=True)
-        self._worker.start()
+        if not self.mismatches:   # 違う人がいるときは、どうするか決まるまで何も書き込まない
+            self._worker.start()
 
     # ---------------------------------------------------------------- 記録
 
@@ -107,6 +136,12 @@ class BatchSession:
             row = self.rows.get(number)
             if not row:
                 continue  # 名簿から消えた人
+            # 氏名・生年月日の無い記録 (照らし合わせを入れる前のもの) は確かめようがないので引き継ぐ
+            saved_name, saved_birth = saved.get("name"), saved.get("birth")
+            if (saved_name is not None and not _same_name(saved_name, row.name)) or \
+                    (saved_birth is not None and saved_birth != row.birth):
+                self.mismatches.append(Mismatch(number, saved_name or "", saved_birth or "", row.name, row.birth))
+                continue  # 別の人の記録は引き継がない
             for k in ("status", "serial", "message", "raw_file", "pdf"):
                 setattr(row, k, saved.get(k, getattr(row, k)))
             if row.status == READING:                     # 抽出の途中で閉じた
@@ -122,7 +157,7 @@ class BatchSession:
     def _save_state(self):
         state = {
             "roster": str(self.roster_path),
-            "rows": {n: {k: v for k, v in asdict(r).items() if k in ("status", "serial", "message", "raw_file", "pdf")}
+            "rows": {n: {k: v for k, v in asdict(r).items() if k in SAVED_KEYS}
                      for n, r in self.rows.items() if r.status != PENDING or r.message},
             "unassigned": {s: asdict(u) for s, u in self.unassigned.items() if u.raw_file},
         }
@@ -133,6 +168,19 @@ class BatchSession:
     def _changed(self):
         self._save_state()
         self.on_change()
+
+    def discard_mismatches(self) -> int:
+        """違う人の記録を消して、その人たちを「まだ」から始める (生データ・PDF のファイルは消さない)。"""
+        with self.lock:
+            n = len(self.mismatches)
+            for m in self.mismatches:
+                log.info("前回の記録を消しました: 管理番号 %s %s (%s) → %s (%s)",
+                         m.number, m.saved_name, m.saved_birth, m.name, m.birth)
+            self.mismatches = []
+            self._changed()
+        if not self._worker.is_alive():
+            self._worker.start()
+        return n
 
     # ---------------------------------------------------------------- 数え上げ
 
@@ -216,10 +264,22 @@ class BatchSession:
 
     # ---------------------------------------------------------------- 画面の操作
 
-    def assign(self, serial: str, number: str, replace: bool = False) -> str:
-        """未割り当てのセンサに管理番号を付ける (台帳にも登録する)。SensorError は呼び出し側で確認する。"""
+    def assign(self, serial: str, number: str, replace: bool = False, overwrite: bool = False) -> str:
+        """未割り当てのセンサに管理番号を付ける (台帳にも登録する)。
+
+        SensorError (台帳とぶつかる)・AlreadyDone (その人は完了済み)・Busy (抽出中) は呼び出し側で確認し、
+        よければ replace / overwrite を付けて呼び直す。
+        """
         with self.lock:
+            row = self.rows.get(normalize_number(number))
+            if row and row.status in (READING, MAKING):
+                raise Busy(f"{self.label(row.number)} さんは{row.status}です。終わってから入力してください。")
+            if row and row.status in FINISHED and not overwrite:
+                raise AlreadyDone(f"管理番号 {self.label(row.number)} さんは完了しています。"
+                                  f"このセンサ ({serial}) のデータで作り直しますか？")
             sensor = self.ledger.register(number, serial, replace=replace)
+            if row and row.status in FINISHED:
+                row.redo = True
             self._rematch_unassigned()
             self._changed()
             if sensor.number in self.rows:
@@ -238,6 +298,8 @@ class BatchSession:
                 self._jobs.put(row.number)
             elif number and not row:
                 u.number, u.message = number, f"管理番号 {number} は名簿にありません"
+            elif row:
+                u.number, u.message = number, f"{self.label(number)} さんは完了済みです。このセンサで作り直すときは管理番号を入れ直してください"
 
     def redo(self, number: str):
         """抽出済みの人を、もう一度抽出できるようにする。"""
