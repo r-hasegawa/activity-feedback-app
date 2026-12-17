@@ -16,11 +16,24 @@ def app_dir() -> Path:
 
 
 def assets_dir() -> Path:
-    """背景画像とフォントのフォルダ。ビルド版では実行ファイルに同梱されたものを使う。"""
+    """フォントと見本テンプレートのフォルダ。ビルド版では実行ファイルに同梱されたものを使う。"""
     bundled = getattr(sys, "_MEIPASS", None)
     if bundled and (Path(bundled) / "assets").is_dir():
         return Path(bundled) / "assets"
     return app_dir() / "assets"
+
+
+FONT_FILE = "rounded-mplus-1c-black.ttf"
+
+
+def default_font() -> Path:
+    """テンプレートでフォントを指定しないときに使うフォント。"""
+    return assets_dir() / FONT_FILE
+
+
+def template_dirs() -> list[Path]:
+    """テンプレートを探す場所。アプリと同じフォルダの templates/ と、アプリ同梱の見本。"""
+    return [app_dir() / "templates", assets_dir() / "templates"]
 
 
 def output_dir() -> Path:

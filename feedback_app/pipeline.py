@@ -20,7 +20,8 @@ from . import paths
 from .export import calc_age, calc_bmr, write_csv_folder
 from .rawdata import RawFile, to_measured
 from .report.daily_summary import CORRECTED_PREFIX, STAT_COLUMNS, build_daily_summary
-from .report.report import create_report
+from .report.feedback_data import build_feedback_data
+from .report.template import Template, render_pdf
 
 
 @dataclass
@@ -42,7 +43,8 @@ def _safe(name: str) -> str:
     return re.sub(r'[\\/:*?"<>|\s]+', "_", name).strip("_") or "noname"
 
 
-def make_feedback(raw: RawFile, person: Person, correction: bool = True, output_dir: Path | None = None) -> Path:
+def make_feedback(raw: RawFile, person: Person, template: Template, correction: bool = True,
+                  output_dir: Path | None = None) -> Path:
     """生データからフィードバック PDF を作り、PDF のパスを返す。"""
     data = to_measured(raw)
     out = Path(output_dir) if output_dir else paths.output_dir() / f"{_safe(person.name)}_{raw.start:%Y%m%d}"
@@ -65,5 +67,5 @@ def make_feedback(raw: RawFile, person: Person, correction: bool = True, output_
 
     pdf = out / f"{_safe(person.name)}.pdf"
     age = calc_age(person.birth, pd.to_datetime(summary_df["日付"]).min().date())
-    create_report(summary_df, person.name, age, pdf, paths.assets_dir())
+    render_pdf(template, build_feedback_data(summary_df, person.name, age), pdf, paths.default_font())
     return pdf

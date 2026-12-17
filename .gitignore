@@ -17,3 +17,9 @@ dist/
 # OS
 .DS_Store
 Thumbs.db
+
+# 事業者ごとのテンプレート (ロゴ・連絡先入り)。見本は assets/templates/ にある
+/templates/
+
+# 画面の設定 (前回選んだテンプレートなど)
+/settings.json

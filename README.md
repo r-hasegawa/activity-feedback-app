@@ -14,25 +14,52 @@ venv/bin/python main.py
 - 対象者の 氏名・生年月日・性別・身長・体重 を入れて「活動量計から抽出して PDF を作成」
 - 保存済みの生データ (rawData/*.csv) からも「保存済みの生データから作成」で作れる
 
-## 背景画像
+## レポートのテンプレート
 
-PDF の背景画像 (研究室の連絡先・ロゴ入り) はリポジトリに含めていない。
-背景画像は次の順に探す。
+PDF の見た目は「テンプレート」で決まる。事業者ごとにテンプレートのフォルダを作り、画面の
+「レポートのテンプレート」で選ぶ (前回選んだものを覚えておく)。
 
-1. アプリと同じフォルダの `backgrounds/` (配布したアプリに後から本物の画像を添える場合)
-2. `assets/backgrounds/` (開発用。ここに置いてビルドするとアプリに同梱される)
-3. `assets/placeholder/` (グラフや氏名が入る位置だけを示した仮の画像)
+テンプレートは次の場所から探す (同じフォルダ名なら先のものを使う)。
 
-| ファイル | 使う場面 |
+1. アプリと同じフォルダの `templates/` (事業者ごとのテンプレート。リポジトリには含めない)
+2. `assets/templates/` (アプリ同梱の見本 `sample`)
+
+フォルダの中身:
+
+```
+templates/事業者名/
+├── template.json   レイアウトと文章
+├── images/         ロゴ・イラスト・背景画像 (任意)
+└── fonts/          使いたいフォント (任意。無ければアプリ同梱の丸ゴシック)
+```
+
+`template.json` では、用紙の大きさ・向き (A3 / A4 / A5 / B4 / B5 / Letter、または mm で指定) と、
+紙の上に置く部品を mm 単位で書く。部品は 文章・画像・四角形・グラフ (4 種類) の 4 つ。
+どの部品にも「推奨値を達成したときだけ出す」などの表示する条件を付けられる。
+有効なデータが 1 日も無い人向けのページ (`no_data`) は、別の用紙で作れる。
+書き方の詳細は `feedback_app/report/template.py` の先頭にある。
+
+| 表示する条件 (`when`) | 意味 |
 |---|---|
-| `background_1.png` | 身体活動量・歩数とも推奨値を達成 |
-| `background_2.png` | 身体活動量のみ達成 |
-| `background_3.png` | どちらも未達成 |
-| `background_4.png` | 歩数のみ達成 |
-| `background_error.png` | 装着400分以上の日が1日もない |
+| `ex_achieved` | 身体活動量が推奨値を達成 |
+| `steps_achieved` | 歩数が推奨値を達成 |
+| `both_achieved` | 両方達成 |
+| `senior` | 65歳以上 |
+| `has_converted` | 装着時間を換算した日がある |
+| `has_estimated` | 7日に足りず推測値の日がある |
 
-大きさは 1〜4 が 4900×3674、error が 2625×3791。グラフの位置は `feedback_app/report/report.py` の
-`GRAPH_POSITIONS` などで決まっていて、仮の画像は `tools/make_placeholders.py` でそこから作る。
+先頭に `!` を付けると「〜でないとき」になる (例: `"!ex_achieved"`)。
+
+文章には `{name}` (氏名)、`{age}`、`{ex_week}`、`{steps_avg}`、`{period_start}`、`{period_end}` などを差し込める。
+
+**試し刷り**: 画面の「試し刷り」ボタンを押すと、架空のデータで、表示が変わるすべての場合
+(両方達成・片方だけ・未達成・65歳以上・データなし) の PDF を `output/preview/` に作る。
+印刷の余白 (`margin`、mm) にかかる部品があれば、ログに注意を出す。
+位置合わせには、10mm の目盛りと余白の線を重ねた PDF が使える。
+
+```sh
+venv/bin/python tools/preview_template.py templates/事業者名 --guides
+```
 
 ## 出力 (output/)
 
@@ -51,12 +78,12 @@ PDF の背景画像 (研究室の連絡先・ロゴ入り) はリポジトリに
 | `feedback_app/device.py` | USB 通信トレイとの通信・データ抽出 |
 | `feedback_app/rawdata.py` | 生データの保存・読み込み・時刻順への変換 |
 | `feedback_app/export.py` | CSV 作成 |
-| `feedback_app/report/` | 0補正・日ごとの集計・PDF 作成 |
+| `feedback_app/report/` | 0補正・日ごとの集計・7日間の選び方 (`feedback_data.py`)・グラフ (`charts.py`)・テンプレートから PDF 作成 (`template.py`)・試し刷り (`preview.py`) |
 | `feedback_app/pipeline.py` | 生データ → CSV → PDF |
 | `feedback_app/gui.py` | 画面 |
 | `tools/probe_tray.py` | USB 通信トレイの動作確認 |
 | `tools/download.py` | 画面なしで抽出だけ行う |
-| `tools/make_placeholders.py` | 仮の背景画像を作る |
+| `tools/preview_template.py` | テンプレートの試し刷り (画面なし) |
 
 ## テスト
 
@@ -75,4 +102,5 @@ venv/bin/pyinstaller --noconfirm FeedbackApp.spec   # Mac → dist/FeedbackApp.a
 
 GitHub でも作れる: Actions タブ →「アプリのビルド」→ Run workflow。終わった実行のページの Artifacts から
 `FeedbackApp-windows` (.exe) と `FeedbackApp-mac` (.app の zip) をダウンロードする。
-本物の背景画像は入らないので、配るときはアプリと同じフォルダに `backgrounds/` を作って画像を入れる。
+アプリに入っているのは見本のテンプレートだけなので、配るときはアプリと同じフォルダに
+`templates/` を作って、事業者のテンプレートのフォルダを入れる。

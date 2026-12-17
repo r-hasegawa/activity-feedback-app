@@ -1,6 +1,7 @@
 """画面: 対象者の情報を入れて、活動量計から抽出 → フィードバック PDF を作る (1人分)。"""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import queue
@@ -14,6 +15,8 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import device, paths, pipeline
 from .rawdata import RawDataError, RawFile
+from .report.preview import preview
+from .report.template import TemplateError, list_templates
 
 PAD = {"padx": 8, "pady": 4}
 
@@ -32,6 +35,23 @@ def setup_logging() -> str:
     return str(path)
 
 
+SETTINGS_FILE = "settings.json"
+
+
+def load_settings() -> dict:
+    try:
+        return json.loads((paths.app_dir() / SETTINGS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(settings: dict) -> None:
+    try:
+        (paths.app_dir() / SETTINGS_FILE).write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        logging.exception("設定を保存できません")
+
+
 def open_in_file_manager(path) -> None:
     if sys.platform == "darwin":
         subprocess.run(["open", "-R", str(path)], check=False)
@@ -43,7 +63,7 @@ class App:
     def __init__(self, root: tk.Tk):
         self.root = root
         root.title("活動量計 フィードバック作成")
-        root.geometry("560x560")
+        root.geometry("580x620")
         self.events: queue.Queue = queue.Queue()
         self.busy = False
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -67,6 +87,19 @@ class App:
         self._entry(form, 4, "身長 (cm)", self.height, 6)
         self._entry(form, 5, "体重 (kg)", self.weight, 6)
 
+        # レポートのテンプレート
+        tbox = ttk.LabelFrame(root, text="レポートのテンプレート")
+        tbox.pack(fill="x", padx=12, pady=6)
+        self.settings = load_settings()
+        self.templates = []
+        self.template_name = tk.StringVar()
+        self.template_combo = ttk.Combobox(tbox, textvariable=self.template_name, state="readonly", width=40)
+        self.template_combo.pack(side="left", padx=8, pady=6)
+        self.template_combo.bind("<<ComboboxSelected>>", lambda _e: self._remember_template())
+        self.btn_preview = ttk.Button(tbox, text="試し刷り", command=self.preview_template)
+        self.btn_preview.pack(side="left", padx=4)
+        ttk.Button(tbox, text="再読み込み", command=self.reload_templates).pack(side="left", padx=4)
+
         self.correction = tk.BooleanVar(value=True)
         ttk.Checkbutton(root, text="0補正を行う (装着中なのに 0 と記録された区間を補う)",
                         variable=self.correction).pack(anchor="w", padx=16, pady=4)
@@ -85,7 +118,46 @@ class App:
         self.log_text = tk.Text(root, height=8, state="disabled", wrap="word")
         self.log_text.pack(fill="both", expand=True, padx=12, pady=(4, 12))
 
+        self.reload_templates()
         root.after(100, self._poll)
+
+    # ------------------------------------------------------------ テンプレート
+
+    def reload_templates(self):
+        self.templates, errors = list_templates(paths.template_dirs())
+        self.template_combo["values"] = [t.name for t in self.templates]
+        last = self.settings.get("template")
+        chosen = next((t for t in self.templates if t.id == last), self.templates[0] if self.templates else None)
+        self.template_name.set(chosen.name if chosen else "")
+        for e in errors:
+            self._log("× " + e.replace("\n", " "))
+        if errors:
+            messagebox.showwarning("読めないテンプレートがあります", "\n\n".join(errors))
+
+    def _template(self):
+        return next((t for t in self.templates if t.name == self.template_name.get()), None)
+
+    def _remember_template(self):
+        tpl = self._template()
+        if tpl:
+            self.settings["template"] = tpl.id
+            save_settings(self.settings)
+
+    def preview_template(self):
+        tpl = self._template()
+        if not tpl:
+            messagebox.showwarning("確認", "テンプレートを選んでください")
+            return
+
+        def task():
+            self.events.put(("status", f"「{tpl.name}」の試し刷りを作っています…"))
+            out = paths.output_dir() / "preview" / tpl.id
+            made, warnings = preview(tpl, out, paths.default_font())
+            for w in warnings:
+                self.events.put(("log", "注意: " + w))
+            self.events.put(("previewed", made[0]))
+
+        self._start(task)
 
     def close(self):
         if self.busy and not messagebox.askyesno(
@@ -136,32 +208,39 @@ class App:
     # ------------------------------------------------------------ 実行
 
     def from_device(self):
-        person = self._person()
-        if person:
-            self._start(lambda: self._device_task(person))
+        person, tpl = self._person(), self._template()
+        if person and self._check_template(tpl):
+            self._start(lambda: self._device_task(person, tpl))
+
+    def _check_template(self, tpl) -> bool:
+        if tpl is None:
+            messagebox.showwarning("確認", "レポートのテンプレートを選んでください")
+            return False
+        self._remember_template()
+        return True
 
     def from_file(self):
-        person = self._person()
-        if not person:
+        person, tpl = self._person(), self._template()
+        if not person or not self._check_template(tpl):
             return
         path = filedialog.askopenfilename(
             title="生データを選択", initialdir=pipeline.raw_dir() if pipeline.raw_dir().exists() else paths.app_dir(),
             filetypes=[("生データ", "*.csv")])
         if path:
-            self._start(lambda: self._file_task(person, path))
+            self._start(lambda: self._file_task(person, path, tpl))
 
     def _start(self, task):
         if self.busy:
             return
         self.busy = True
-        for b in (self.btn_device, self.btn_file):
+        for b in (self.btn_device, self.btn_file, self.btn_preview):
             b.state(["disabled"])
         self.progress.configure(value=0, maximum=1)
 
         def run():
             try:
                 task()
-            except (device.DeviceError, RawDataError) as e:
+            except (device.DeviceError, RawDataError, TemplateError) as e:
                 logging.exception("失敗")
                 self.events.put(("error", str(e)))
             except Exception as e:
@@ -173,7 +252,7 @@ class App:
 
         threading.Thread(target=run, daemon=True).start()
 
-    def _device_task(self, person):
+    def _device_task(self, person, tpl):
         self.events.put(("status", "活動量計と通信しています…"))
         raw = device.download(
             on_progress=lambda done, total: self.events.put(("progress", (done, total))),
@@ -183,16 +262,16 @@ class App:
         )
         saved = raw.save(pipeline.raw_dir())
         self.events.put(("log", f"生データを保存しました: {saved.name}"))
-        self._make(person, raw)
+        self._make(person, raw, tpl)
 
-    def _file_task(self, person, path):
+    def _file_task(self, person, path, tpl):
         raw = RawFile.load(path)
         self.events.put(("log", f"センサID {raw.serial}: {raw.start:%Y/%m/%d %H:%M} 〜 {raw.end:%Y/%m/%d %H:%M}"))
-        self._make(person, raw)
+        self._make(person, raw, tpl)
 
-    def _make(self, person, raw):
+    def _make(self, person, raw, tpl):
         self.events.put(("status", "PDF を作成しています…"))
-        pdf = pipeline.make_feedback(raw, person, self.correction.get())
+        pdf = pipeline.make_feedback(raw, person, tpl, self.correction.get())
         logging.info("PDF 作成: %s (生データ %s, 0補正 %s)", pdf, raw.file_name, "あり" if self.correction.get() else "なし")
         self.events.put(("done", pdf))
 
@@ -217,9 +296,13 @@ class App:
                     self._log(f"PDF を作成しました: {value}")
                     if messagebox.askyesno("完了", f"PDF を作成しました。\n{value.name}\n\n保存先のフォルダを開きますか？"):
                         open_in_file_manager(value)
+                elif kind == "previewed":
+                    self.status.set("試し刷りを作りました")
+                    self._log(f"試し刷り: {value.parent}")
+                    open_in_file_manager(value)
                 elif kind == "idle":
                     self.busy = False
-                    for b in (self.btn_device, self.btn_file):
+                    for b in (self.btn_device, self.btn_file, self.btn_preview):
                         b.state(["!disabled"])
         except queue.Empty:
             pass
