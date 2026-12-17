@@ -23,3 +23,6 @@ Thumbs.db
 
 # 画面の設定 (前回選んだテンプレートなど)
 /settings.json
+
+# センサ台帳 (管理番号とシリアル番号の対応)
+/sensors.csv

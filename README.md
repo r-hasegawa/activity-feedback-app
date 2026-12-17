@@ -11,8 +11,34 @@ venv/bin/pip install -r requirements.txt     # Windows は venv\Scripts\pip
 venv/bin/python main.py
 ```
 
+画面は 3 つのタブに分かれている。
+
+### 1人ずつ
 - 対象者の 氏名・生年月日・性別・身長・体重 を入れて「活動量計から抽出して PDF を作成」
 - 保存済みの生データ (rawData/*.csv) からも「保存済みの生データから作成」で作れる
+
+### まとめて作成
+名簿の全員分を、通信トレイに置かれた順にどんどん抽出して PDF を作る。USB 通信トレイは複数台つなげられ、
+台数分を同時に抽出する (1日分で約 22 秒。2週間分なら1台あたり約 5 分)。
+
+1. 「名簿を開く…」で名簿 (CSV) を開く
+2. センサをトレイに置く → シリアル番号 → センサ台帳で管理番号 → 名簿の人、とたどって自動で抽出・PDF 作成
+3. 終わったトレイは「取り外してください」になる (音が鳴る)。外して次のセンサを置く
+
+- 表で、全員の状態 (まだ / 抽出中 / 完了 / 要対応) が分かる。抽出に失敗したら、置き直せばやり直す
+- 台帳に無いセンサも抽出だけは行い「未割り当て」として残す。表でダブルクリックして管理番号を入れると、
+  台帳に登録してその人の PDF を作る
+- 抽出済みの人のセンサを置いても抽出しない (やり直すときは表で選んで「再抽出」)
+- 進み具合は記録してあるので、アプリを閉じても同じ名簿を開けば続きから
+- 出力: `output/まとめて作成/[名簿の名前]/PDF/[管理番号]_[氏名].pdf` (全員分)。一人ずつの CSV もその横に
+
+名簿の1行目は `管理番号,氏名,ID,生年月日,性別,身長,体重`。
+管理番号はセンサに貼ったシールの番号 (数字。001 と 1 は同じ)、生年月日は YYYY/MM/DD、性別は 男性 / 女性。
+Excel の「CSV」でも「CSV UTF-8」でも読める。「空の名簿を保存…」でひな形を作れる。
+
+### センサの登録
+センサをトレイに置くとシリアル番号を読み取る (数秒) ので、シールの管理番号を入力して Enter。
+対応表はアプリと同じフォルダの `sensors.csv` (センサ台帳。どの名簿でも共通) に保存する。
 
 ## レポートのテンプレート
 
@@ -85,8 +111,13 @@ venv/bin/python tools/preview_template.py templates/事業者名 --guides
 | `feedback_app/export.py` | CSV 作成 |
 | `feedback_app/report/` | 0補正・日ごとの集計・7日間の選び方 (`feedback_data.py`)・グラフ (`charts.py`)・テンプレートから PDF 作成 (`template.py`)・試し刷り (`preview.py`) |
 | `feedback_app/pipeline.py` | 生データ → CSV → PDF |
-| `feedback_app/gui.py` | 画面 |
+| `feedback_app/tray_watch.py` | 通信トレイ1台ごとの見張り (置かれたら抽出、外されたら次へ。抜き差しに追従) |
+| `feedback_app/sensors.py` | センサ台帳 (管理番号 ↔ シリアル番号) |
+| `feedback_app/roster.py` | 名簿 (CSV) の読み込み |
+| `feedback_app/batch.py` | まとめて作成の進み具合と PDF 作成 |
+| `feedback_app/gui.py` / `gui_multi.py` | 画面 (1人ずつ / まとめて作成・センサの登録) |
 | `tools/probe_tray.py` | USB 通信トレイの動作確認 |
+| `tools/probe_multi.py` | つながっている全トレイで同時に抽出する確認 |
 | `tools/download.py` | 画面なしで抽出だけ行う |
 | `tools/preview_template.py` | テンプレートの試し刷り (画面なし) |
 

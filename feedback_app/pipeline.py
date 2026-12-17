@@ -44,16 +44,19 @@ def _safe(name: str) -> str:
 
 
 def make_feedback(raw: RawFile, person: Person, template: Template, correction: bool = True,
-                  output_dir: Path | None = None) -> Path:
-    """生データからフィードバック PDF を作り、PDF のパスを返す。"""
-    data = to_measured(raw)
+                  output_dir: Path | None = None, result: dict | None = None) -> Path:
+    """生データからフィードバック PDF を作り、PDF のパスを返す。
+
+    result を渡すと、有効なデータがあったか (has_data) を入れて返す。
+    """
+    measured = to_measured(raw)
     out = Path(output_dir) if output_dir else paths.output_dir() / f"{_safe(person.name)}_{raw.start:%Y%m%d}"
     csv_dir = out / "csv"
     user_id = _safe(person.subject_id) if person.subject_id else raw.serial
 
     # 基礎代謝は抽出時点の年齢、レポートの推奨値はデータ初日時点の年齢
     bmr = calc_bmr(person.height, person.weight, calc_age(person.birth, raw.collected.date()), person.gender)
-    write_csv_folder(data, csv_dir, user_id, person.height, person.weight, bmr)
+    write_csv_folder(measured, csv_dir, user_id, person.height, person.weight, bmr)
 
     summary_df = build_daily_summary(str(csv_dir), correction)
     if summary_df is None:
@@ -67,5 +70,8 @@ def make_feedback(raw: RawFile, person: Person, template: Template, correction: 
 
     pdf = out / f"{_safe(person.name)}.pdf"
     age = calc_age(person.birth, pd.to_datetime(summary_df["日付"]).min().date())
-    render_pdf(template, build_feedback_data(summary_df, person.name, age), pdf, paths.default_font())
+    data = build_feedback_data(summary_df, person.name, age)
+    render_pdf(template, data, pdf, paths.default_font())
+    if result is not None:
+        result["has_data"] = data.has_data
     return pdf

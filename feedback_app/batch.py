@@ -1,0 +1,300 @@
+"""まとめて作成: 名簿の全員分を、トレイに置かれた順に抽出して PDF を作る。
+
+置かれたセンサ → シリアル番号 → センサ台帳で管理番号 → 名簿の人、とたどる。
+台帳に無いセンサや、名簿に無い管理番号のセンサも抽出だけは先に行い、「未割り当て」として残す
+(画面で管理番号を入れると、その人の PDF を作る)。
+
+出力先: output/まとめて作成/[名簿のファイル名]/
+    PDF/[管理番号]_[氏名].pdf         全員分の PDF (印刷用にまとめたもの)
+    [管理番号]_[氏名]/                一人ずつの CSV・集計・PDF
+    進行状況.json                     途中で閉じても続きから再開するための記録
+生データは 1人分のときと同じく output/rawData/ にも残す。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import queue
+import shutil
+import threading
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from . import paths, pipeline
+from .rawdata import RawFile
+from .report.template import Template
+from .roster import Entry, load_roster
+from .sensors import SensorLedger
+
+log = logging.getLogger(__name__)
+
+# 状態
+PENDING = "まだ"
+READING = "抽出中"
+MAKING = "PDF 作成中"
+DONE = "完了"
+NO_DATA = "完了 (データなし)"
+ERROR = "要対応"
+FINISHED = (DONE, NO_DATA)
+STATE_FILE = "進行状況.json"
+
+
+@dataclass
+class Row:
+    number: str
+    name: str
+    status: str = PENDING
+    serial: str = ""
+    message: str = ""
+    progress: float = 0.0
+    raw_file: str = ""
+    pdf: str = ""
+    tray: int = 0
+    redo: bool = False
+
+
+@dataclass
+class Unassigned:
+    """名簿の人に結びつかなかった抽出済みのセンサ。"""
+    serial: str
+    raw_file: str = ""
+    number: str = ""      # 台帳にはあるが名簿に無い管理番号
+    status: str = READING
+    message: str = ""
+    progress: float = 0.0
+    tray: int = 0
+
+
+@dataclass
+class BatchSession:
+    roster_path: Path
+    template: Template
+    correction: bool
+    ledger: SensorLedger
+    on_change: Callable[[], None] = lambda: None
+    entries: dict[str, Entry] = field(default_factory=dict)
+    rows: dict[str, Row] = field(default_factory=dict)
+    unassigned: dict[str, Unassigned] = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.roster_path = Path(self.roster_path)
+        self.lock = threading.RLock()
+        self.folder = paths.output_dir() / "まとめて作成" / pipeline._safe(self.roster_path.stem)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        entries = load_roster(self.roster_path)
+        width = max(3, max(len(e.number) for e in entries))
+        self.width = width
+        self.entries = {e.number: e for e in entries}
+        self.rows = {e.number: Row(e.number, e.person.name) for e in entries}
+        self._jobs: queue.Queue = queue.Queue()
+        self._load_state()
+        self._worker = threading.Thread(target=self._pdf_loop, name="pdf", daemon=True)
+        self._worker.start()
+
+    # ---------------------------------------------------------------- 記録
+
+    def _load_state(self):
+        path = self.folder / STATE_FILE
+        if not path.exists():
+            return
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            log.warning("進行状況を読めません: %s", e)
+            return
+        for number, saved in state.get("rows", {}).items():
+            row = self.rows.get(number)
+            if not row:
+                continue  # 名簿から消えた人
+            for k in ("status", "serial", "message", "raw_file", "pdf"):
+                setattr(row, k, saved.get(k, getattr(row, k)))
+            if row.status == READING:                     # 抽出の途中で閉じた
+                row.status, row.message = PENDING, "前回、抽出の途中で終了しました。もう一度置いてください。"
+            elif row.status == MAKING and row.raw_file:   # PDF の途中で閉じた
+                self._jobs.put(number)
+        for serial, saved in state.get("unassigned", {}).items():
+            if saved.get("raw_file"):
+                u = Unassigned(serial, saved["raw_file"], saved.get("number", ""), saved.get("status", ""), saved.get("message", ""))
+                self.unassigned[serial] = u
+        self._rematch_unassigned()
+
+    def _save_state(self):
+        state = {
+            "roster": str(self.roster_path),
+            "rows": {n: {k: v for k, v in asdict(r).items() if k in ("status", "serial", "message", "raw_file", "pdf")}
+                     for n, r in self.rows.items() if r.status != PENDING or r.message},
+            "unassigned": {s: asdict(u) for s, u in self.unassigned.items() if u.raw_file},
+        }
+        tmp = self.folder / (STATE_FILE + ".tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(self.folder / STATE_FILE)
+
+    def _changed(self):
+        self._save_state()
+        self.on_change()
+
+    # ---------------------------------------------------------------- 数え上げ
+
+    def counts(self) -> dict[str, int]:
+        with self.lock:
+            c = {"total": len(self.rows), "done": 0, "error": 0, "reading": 0, "unassigned": len(self.unassigned)}
+            for r in self.rows.values():
+                if r.status in FINISHED:
+                    c["done"] += 1
+                elif r.status == ERROR:
+                    c["error"] += 1
+                elif r.status in (READING, MAKING):
+                    c["reading"] += 1
+            return c
+
+    def label(self, number: str) -> str:
+        return f"{number.zfill(self.width)} {self.rows[number].name}"
+
+    # ---------------------------------------------------------------- トレイの見張り役から呼ばれる
+
+    def should_extract(self, serial: str, tray_no: int) -> tuple[bool, str]:
+        with self.lock:
+            number = self.ledger.number_of(serial)
+            row = self.rows.get(number) if number else None
+            if row:
+                if row.status == READING and row.tray != tray_no:
+                    return False, f"{self.label(number)} さんは別のトレイで抽出中です"
+                if (row.status in FINISHED or row.status == MAKING) and not row.redo:
+                    return False, f"{self.label(number)} さんは抽出済みです。取り外してください (やり直すときは表で「再抽出」)"
+                row.status, row.serial, row.tray, row.redo = READING, serial, tray_no, False
+                row.message, row.progress = f"トレイ{tray_no}", 0.0
+            else:
+                u = self.unassigned.get(serial)
+                if u and u.raw_file:
+                    return False, f"センサ {serial} は抽出済みです (未割り当て)。取り外してください"
+                self.unassigned[serial] = Unassigned(serial, number=number or "", tray=tray_no,
+                                                     message=f"トレイ{tray_no}")
+            self._changed()
+            return True, ""
+
+    def progress(self, serial: str, value: float):
+        """抽出の進み具合 (画面の表示用。記録はしない)。"""
+        with self.lock:
+            for r in self.rows.values():
+                if r.serial == serial and r.status == READING:
+                    r.progress = value
+            if serial in self.unassigned:
+                self.unassigned[serial].progress = value
+
+    def extracted(self, raw: RawFile, tray_no: int) -> str:
+        raw_file = raw.save(pipeline.raw_dir())
+        with self.lock:
+            row = self._row_for_serial(raw.serial)
+            if row:
+                row.raw_file, row.status, row.message, row.progress = str(raw_file), MAKING, "", 1.0
+                self._jobs.put(row.number)
+                msg = f"{self.label(row.number)} さん 抽出完了。取り外してください"
+            else:
+                u = self.unassigned[raw.serial]
+                u.raw_file, u.progress = str(raw_file), 1.0
+                if u.number:
+                    u.status, u.message = ERROR, f"管理番号 {u.number} は名簿にありません"
+                else:
+                    u.status, u.message = ERROR, "未登録のセンサです。管理番号を入力してください"
+                msg = f"センサ {raw.serial} 抽出完了 ({u.message})。取り外してください"
+            self._changed()
+            return msg
+
+    def failed(self, serial: str, tray_no: int, message: str):
+        with self.lock:
+            row = self._row_for_serial(serial)
+            if row and row.status == READING:
+                row.status, row.message, row.progress = ERROR, message, 0.0
+            elif serial in self.unassigned and not self.unassigned[serial].raw_file:
+                del self.unassigned[serial]
+            self._changed()
+
+    def _row_for_serial(self, serial: str) -> Row | None:
+        number = self.ledger.number_of(serial)
+        return self.rows.get(number) if number else None
+
+    # ---------------------------------------------------------------- 画面の操作
+
+    def assign(self, serial: str, number: str, replace: bool = False) -> str:
+        """未割り当てのセンサに管理番号を付ける (台帳にも登録する)。SensorError は呼び出し側で確認する。"""
+        with self.lock:
+            sensor = self.ledger.register(number, serial, replace=replace)
+            self._rematch_unassigned()
+            self._changed()
+            if sensor.number in self.rows:
+                return f"センサ {serial} を管理番号 {sensor.number} ({self.rows[sensor.number].name} さん) に割り当てました"
+            return f"センサ {serial} を管理番号 {sensor.number} として登録しました (この番号は名簿にありません)"
+
+    def _rematch_unassigned(self):
+        for serial, u in list(self.unassigned.items()):
+            if not u.raw_file:
+                continue
+            number = self.ledger.number_of(serial)
+            row = self.rows.get(number) if number else None
+            if row and (row.status not in FINISHED or row.redo):
+                row.serial, row.raw_file, row.status, row.message, row.redo = serial, u.raw_file, MAKING, "", False
+                del self.unassigned[serial]
+                self._jobs.put(row.number)
+            elif number and not row:
+                u.number, u.message = number, f"管理番号 {number} は名簿にありません"
+
+    def redo(self, number: str):
+        """抽出済みの人を、もう一度抽出できるようにする。"""
+        with self.lock:
+            row = self.rows[number]
+            row.redo = True
+            row.status, row.message = PENDING, "再抽出: センサを置いてください"
+            self._changed()
+
+    def remake_pdfs(self, template: Template, correction: bool) -> int:
+        """テンプレートを変えたときなどに、抽出済みの人の PDF を作り直す。"""
+        with self.lock:
+            self.template, self.correction = template, correction
+            n = 0
+            for row in self.rows.values():
+                if row.status in FINISHED and row.raw_file:
+                    row.status = MAKING
+                    self._jobs.put(row.number)
+                    n += 1
+            self._changed()
+            return n
+
+    def set_options(self, template: Template, correction: bool):
+        with self.lock:
+            self.template, self.correction = template, correction
+
+    def close(self):
+        self._jobs.put(None)
+
+    # ---------------------------------------------------------------- PDF 作成 (1本のスレッドで順番に)
+
+    def _pdf_loop(self):
+        while True:
+            number = self._jobs.get()
+            if number is None:
+                return
+            with self.lock:
+                row = self.rows[number]
+                entry = self.entries[number]
+                raw_file, template, correction = row.raw_file, self.template, self.correction
+            try:
+                raw = RawFile.load(Path(raw_file))
+                out = self.folder / f"{number.zfill(self.width)}_{pipeline._safe(entry.person.name)}"
+                result = {}
+                pdf = pipeline.make_feedback(raw, entry.person, template, correction, out, result)
+                pdf_dir = self.folder / "PDF"
+                pdf_dir.mkdir(exist_ok=True)
+                copy = pdf_dir / f"{out.name}.pdf"
+                shutil.copyfile(pdf, copy)
+                with self.lock:
+                    row.pdf = str(copy)
+                    row.status = DONE if result.get("has_data") else NO_DATA
+                    row.message = "" if result.get("has_data") else "装着400分以上の日がないため、データなしのページを作りました"
+                log.info("PDF 作成: %s", copy)
+            except Exception as e:
+                log.exception("PDF 作成失敗: %s", number)
+                with self.lock:
+                    row.status, row.message = ERROR, f"PDF を作れませんでした: {e}"
+            with self.lock:
+                self._changed()

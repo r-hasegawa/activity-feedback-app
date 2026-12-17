@@ -1,0 +1,147 @@
+"""トレイの見張り役を、にせの通信トレイで動かす (実機なし)。"""
+import threading
+import time
+from datetime import datetime
+
+import pytest
+
+from feedback_app import device, paths, tray_watch
+from feedback_app.batch import DONE, ERROR, NO_DATA, BatchSession
+from feedback_app.rawdata import DAY_BYTES
+from feedback_app.report.template import load_template
+from feedback_app.sensors import SensorLedger
+
+
+class FakeMeter:
+    def __init__(self, serial: str, days: int = 2, fail_at: int | None = None):
+        self.serial, self.days, self.fail_at = serial, days, fail_at
+        self.reads = 0
+
+    def setup_frame(self):
+        f = bytearray(24)
+        f[12], f[13] = int(self.serial[:2]), int(self.serial[2:4])
+        n = int(self.serial[4:])
+        f[16], f[17] = n // 256, n % 256
+        return bytes(f)
+
+    def info_frame(self):
+        f = bytearray(40)
+        f[10], f[11] = self.days, 0
+        f[12], f[13] = 0, 0
+        f[22], f[23] = 2026 % 256, 2026 // 256
+        f[24:29] = bytes([6, 1, 10, 0, 0])
+        return bytes(f)
+
+
+class FakeTray:
+    """device.Tray の代わり。slots[path] に置いた FakeMeter に答える。"""
+    slots: dict = {}
+    plugged: set = set()
+
+    def __init__(self):
+        self.last_status = None
+        self.recent = []
+        self.path = None
+
+    @classmethod
+    def find(cls):
+        return [{"path": p} for p in sorted(cls.plugged)]
+
+    @classmethod
+    def find_path(cls, path):
+        return path in cls.plugged
+
+    def open(self, path=None):
+        self.path = path
+
+    def close(self):
+        pass
+
+    def transceive(self, command, retry=5):
+        if self.path not in self.plugged:
+            raise OSError("unplugged")
+        meter = self.slots.get(self.path)
+        if meter is None:
+            self.last_status = 0x65
+            raise device.DeviceError("活動量計が見つかりません")
+        self.last_status = 0
+        if command == device.CMD_SETUP:
+            return meter.setup_frame()
+        if command in (device.CMD_END, device.CMD_ABORT):
+            return bytes(8)
+        if command[1] == 0x01:
+            address = (command[2] << 16) | (command[3] << 8) | command[4]
+            size = command[5]
+            if address == device.INFO_ADDRESS:
+                return meter.info_frame()
+            meter.reads += 1
+            if meter.fail_at and meter.reads == meter.fail_at:
+                self.last_status = 0x65
+                raise device.DeviceError("活動量計が見つかりません (途中で外された)")
+            return bytes(6) + bytes(size) + bytes(2)
+        raise AssertionError(command)
+
+
+@pytest.fixture
+def fake(monkeypatch, tmp_path):
+    monkeypatch.setattr(paths, "output_dir", lambda: tmp_path / "output")
+    monkeypatch.setattr(device, "Tray", FakeTray)
+    monkeypatch.setattr(device, "WAIT_AFTER_SETUP", 0.01)
+    monkeypatch.setattr(tray_watch, "POLL_SEC", 0.05)
+    monkeypatch.setattr(tray_watch, "SCAN_SEC", 0.1)
+    FakeTray.slots, FakeTray.plugged = {}, {b"A", b"B"}
+    return tmp_path
+
+
+def _until(cond, timeout=60):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return
+        time.sleep(0.05)
+    raise AssertionError("時間内に終わりません")
+
+
+def test_two_trays_extract_in_parallel_and_wait_for_removal(fake):
+    led = SensorLedger(fake / "sensors.csv")
+    for n, serial in ((1, "24040001"), (2, "24040002"), (3, "24040003")):
+        led.register(n, serial)
+    roster = fake / "名簿.csv"
+    roster.write_text("管理番号,氏名,ID,生年月日,性別,身長,体重\n1,一,,1960/1/1,男性,160,60\n2,二,,1960/1/1,女性,150,50\n"
+                      "3,三,,1960/1/1,男性,170,70\n", encoding="utf-8")
+    session = BatchSession(roster, load_template(paths.assets_dir() / "templates" / "sample"), True, led)
+    states = []
+    lock = threading.Lock()
+
+    def on_state(no, st, msg, pr):
+        with lock:
+            states.append((no, st, msg))
+
+    mgr = tray_watch.TrayManager(session, on_state)
+    mgr.start()
+    try:
+        FakeTray.slots[b"A"] = FakeMeter("24040001")
+        FakeTray.slots[b"B"] = FakeMeter("24040002", fail_at=50)   # 1回目は途中で失敗 → 自動でやり直す
+        _until(lambda: session.rows["1"].status in (DONE, NO_DATA) and session.rows["2"].status in (DONE, NO_DATA))
+        assert any(st == "error" and no == 2 for no, st, _ in states)
+        # 置いたままのセンサは、もう一度抽出しない
+        reads = FakeTray.slots[b"A"].reads
+        time.sleep(0.5)
+        assert FakeTray.slots[b"A"].reads == reads
+        # 外して次のセンサを置く
+        FakeTray.slots[b"A"] = None
+        _until(lambda: any(no == 1 and st == "empty" for no, st, _ in states[-5:]))
+        FakeTray.slots[b"A"] = FakeMeter("24040003")
+        _until(lambda: session.rows["3"].status in (DONE, NO_DATA))
+        # 抽出済みのセンサを置き直すと「抽出済み」で止まる
+        FakeTray.slots[b"A"] = None
+        time.sleep(0.3)
+        FakeTray.slots[b"A"] = FakeMeter("24040001")
+        _until(lambda: any(no == 1 and st == "remove" and "抽出済み" in msg for no, st, msg in states[-5:]))
+        # トレイを抜くと見張り役が終わる
+        FakeTray.plugged.discard(b"B")
+        _until(lambda: any(no == 2 and st == "gone" for no, st, _ in states))
+    finally:
+        mgr.stop()
+        session.close()
+    assert session.rows["2"].status != ERROR

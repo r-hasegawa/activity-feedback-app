@@ -17,6 +17,9 @@ from . import device, paths, pipeline
 from .rawdata import RawDataError, RawFile
 from .report.preview import preview
 from .report.template import TemplateError, list_templates
+from .sensors import SensorError, SensorLedger
+from .tray_watch import TrayManager
+from .gui_multi import BatchTab, Dispatcher, RegisterTab
 
 PAD = {"padx": 8, "pady": 4}
 
@@ -63,11 +66,58 @@ class App:
     def __init__(self, root: tk.Tk):
         self.root = root
         root.title("活動量計 フィードバック作成")
-        root.geometry("580x620")
+        root.geometry("900x760")
+        root.minsize(720, 600)
         self.events: queue.Queue = queue.Queue()
         self.busy = False
         root.protocol("WM_DELETE_WINDOW", self.close)
+        self.settings = load_settings()
 
+        # レポートのテンプレートと 0補正 (どのタブでも共通)
+        tbox = ttk.LabelFrame(root, text="レポートのテンプレート")
+        tbox.pack(fill="x", padx=12, pady=(12, 4))
+        self.templates = []
+        self.template_name = tk.StringVar()
+        self.template_combo = ttk.Combobox(tbox, textvariable=self.template_name, state="readonly", width=40)
+        self.template_combo.pack(side="left", padx=8, pady=6)
+        self.template_combo.bind("<<ComboboxSelected>>", lambda _e: self._template_changed())
+        self.btn_preview = ttk.Button(tbox, text="試し刷り", command=self.preview_template)
+        self.btn_preview.pack(side="left", padx=4)
+        ttk.Button(tbox, text="再読み込み", command=self.reload_templates).pack(side="left", padx=4)
+        self.correction = tk.BooleanVar(value=True)
+        ttk.Checkbutton(tbox, text="0補正を行う", variable=self.correction,
+                        command=self._template_changed).pack(side="left", padx=12)
+
+        self.notebook = ttk.Notebook(root)
+        self.notebook.pack(fill="both", expand=True, padx=12, pady=4)
+        single = ttk.Frame(self.notebook)
+        self.notebook.add(single, text="1人ずつ")
+        self._build_single(single)
+
+        # センサ台帳 (まとめて作成・センサの登録で使う)
+        self.ledger = None
+        try:
+            self.ledger = SensorLedger()
+        except SensorError as e:
+            messagebox.showerror("センサ台帳を読めません", f"{e}\n\n「まとめて作成」と「センサの登録」は使えません。")
+        self.dispatcher = Dispatcher()
+        self.manager: TrayManager | None = None
+        self.batch_tab = self.register_tab = None
+        if self.ledger is not None:
+            self.batch_tab = BatchTab(self.notebook, self)
+            self.notebook.add(self.batch_tab, text="まとめて作成")
+            self.register_tab = RegisterTab(self.notebook, self)
+            self.notebook.add(self.register_tab, text="センサの登録")
+        self._tab = "single"
+        self.notebook.bind("<<NotebookTabChanged>>", lambda _e: self._tab_changed())
+
+        self.log_text = tk.Text(root, height=6, state="disabled", wrap="word")
+        self.log_text.pack(fill="x", padx=12, pady=(4, 12))
+
+        self.reload_templates()
+        root.after(100, self._poll)
+
+    def _build_single(self, root):
         form = ttk.LabelFrame(root, text="対象者")
         form.pack(fill="x", padx=12, pady=(12, 6))
         self.name = tk.StringVar()
@@ -78,7 +128,7 @@ class App:
         self.weight = tk.StringVar()
         self._entry(form, 0, "氏名", self.name, 24, "PDF に印字します")
         self._entry(form, 1, "ID (任意)", self.subject_id, 16, "CSV のファイル名に使います (空ならシリアル番号)")
-        self._entry(form, 2, "生年月日", self.birth, 12, "例: 1960/4/1")
+        self._entry(form, 2, "生年月日", self.birth, 12, "例: 1960/04/01")
         ttk.Label(form, text="性別").grid(row=3, column=0, sticky="w", **PAD)
         g = ttk.Frame(form)
         g.grid(row=3, column=1, columnspan=2, sticky="w")
@@ -86,23 +136,6 @@ class App:
         ttk.Radiobutton(g, text="女性", variable=self.gender, value=1).pack(side="left", padx=4)
         self._entry(form, 4, "身長 (cm)", self.height, 6)
         self._entry(form, 5, "体重 (kg)", self.weight, 6)
-
-        # レポートのテンプレート
-        tbox = ttk.LabelFrame(root, text="レポートのテンプレート")
-        tbox.pack(fill="x", padx=12, pady=6)
-        self.settings = load_settings()
-        self.templates = []
-        self.template_name = tk.StringVar()
-        self.template_combo = ttk.Combobox(tbox, textvariable=self.template_name, state="readonly", width=40)
-        self.template_combo.pack(side="left", padx=8, pady=6)
-        self.template_combo.bind("<<ComboboxSelected>>", lambda _e: self._remember_template())
-        self.btn_preview = ttk.Button(tbox, text="試し刷り", command=self.preview_template)
-        self.btn_preview.pack(side="left", padx=4)
-        ttk.Button(tbox, text="再読み込み", command=self.reload_templates).pack(side="left", padx=4)
-
-        self.correction = tk.BooleanVar(value=True)
-        ttk.Checkbutton(root, text="0補正を行う (装着中なのに 0 と記録された区間を補う)",
-                        variable=self.correction).pack(anchor="w", padx=16, pady=4)
 
         buttons = ttk.Frame(root)
         buttons.pack(fill="x", padx=12, pady=6)
@@ -115,11 +148,67 @@ class App:
         self.progress.pack(fill="x", padx=12, pady=(6, 0))
         self.status = tk.StringVar(value="活動量計を USB 通信トレイに置いて、上のボタンを押してください")
         ttk.Label(root, textvariable=self.status).pack(anchor="w", padx=12)
-        self.log_text = tk.Text(root, height=8, state="disabled", wrap="word")
-        self.log_text.pack(fill="both", expand=True, padx=12, pady=(4, 12))
 
-        self.reload_templates()
-        root.after(100, self._poll)
+    # ------------------------------------------------------------ タブと通信トレイの見張り
+
+    def active_tab(self) -> str:
+        index = self.notebook.index(self.notebook.select())
+        return ("single", "batch", "register")[index]
+
+    def manager_busy(self) -> bool:
+        return bool(self.manager and self.manager.busy)
+
+    def _tab_changed(self):
+        new = self.active_tab()
+        if new == self._tab:
+            return
+        if self.busy and new != "single":
+            messagebox.showwarning("確認", "「1人ずつ」の処理が終わってから切り替えてください。")
+            self.notebook.select(0)
+            return
+        if self.manager_busy() and new != self._tab:
+            messagebox.showwarning("確認", "抽出中です。抽出が終わってから切り替えてください。")
+            self.notebook.select(("single", "batch", "register").index(self._tab))
+            return
+        self._tab = new
+        if new == "single":
+            self._stop_manager()
+            return
+        (self.batch_tab if new == "batch" else self.register_tab).activate()
+        if self.manager is None:
+            self.manager = TrayManager(
+                self.dispatcher,
+                on_state=lambda no, st, msg, pr: self.events.put(("tray", (no, st, msg, pr))),
+                on_trays=lambda nums: self.events.put(("trays", nums)))
+            self.manager.start()
+            logging.info("通信トレイの見張りを開始")
+
+    def _stop_manager(self):
+        if self.manager:
+            self.manager.stop()
+            self.manager = None
+            logging.info("通信トレイの見張りを終了")
+
+    def _template_changed(self):
+        self._remember_template()
+        if self.batch_tab:
+            self.batch_tab.options_changed()
+
+    def current_template(self, quiet: bool = False):
+        tpl = self._template()
+        if tpl is None and not quiet:
+            messagebox.showwarning("確認", "レポートのテンプレートを選んでください")
+        return tpl
+
+    def save_settings(self):
+        save_settings(self.settings)
+
+    def open_file(self, path):
+        open_in_file_manager(path)
+
+    def log(self, message):
+        logging.info(message)
+        self._log(message)
 
     # ------------------------------------------------------------ テンプレート
 
@@ -160,9 +249,12 @@ class App:
         self._start(task)
 
     def close(self):
-        if self.busy and not messagebox.askyesno(
+        if (self.busy or self.manager_busy()) and not messagebox.askyesno(
                 "確認", "処理中です。終了すると、抽出中のデータは保存されません。終了しますか？"):
             return
+        self._stop_manager()
+        if self.batch_tab and self.batch_tab.session:
+            self.batch_tab.session.close()
         self.root.quit()
         self.root.destroy()
 
@@ -300,6 +392,24 @@ class App:
                     self.status.set("試し刷りを作りました")
                     self._log(f"試し刷り: {value.parent}")
                     open_in_file_manager(value)
+                elif kind == "tray":
+                    no, st, msg, pr = value
+                    for tab in (self.batch_tab, self.register_tab):
+                        tab.trays.update_tray(no, st, msg, pr)
+                    if st == "remove" and pr >= 1.0:
+                        self.root.bell()
+                    if st in ("remove", "error"):
+                        logging.info("トレイ%d: %s", no, msg)
+                    if self.batch_tab:
+                        self.batch_tab.schedule_refresh()
+                elif kind == "trays":
+                    for tab in (self.batch_tab, self.register_tab):
+                        tab.trays.set_trays(value)
+                    self._log(f"USB 通信トレイ: {len(value)} 台")
+                elif kind == "batch_changed":
+                    self.batch_tab.schedule_refresh()
+                elif kind == "reg_serial":
+                    self.register_tab.on_serial(*value)
                 elif kind == "idle":
                     self.busy = False
                     for b in (self.btn_device, self.btn_file, self.btn_preview):

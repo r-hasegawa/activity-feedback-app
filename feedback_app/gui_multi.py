@@ -1,0 +1,461 @@
+"""画面: 「まとめて作成」と「センサの登録」のタブ。どちらもトレイの見張り (tray_watch) を使う。
+
+見張り役のスレッドからの知らせは、App.events (キュー) を通して画面のスレッドで処理する。
+"""
+from __future__ import annotations
+
+import logging
+import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+from . import paths
+from .batch import DONE, ERROR, FINISHED, MAKING, NO_DATA, PENDING, READING, BatchSession
+from .roster import RosterError, write_blank
+from .sensors import SensorError, SensorLedger, normalize_number
+
+log = logging.getLogger(__name__)
+
+TRAY_TEXT = {
+    "empty": "活動量計を置いてください",
+    "reading": "",
+    "remove": "",
+    "error": "",
+    "gone": "外されました",
+}
+
+
+class TrayPanel(ttk.LabelFrame):
+    """トレイごとの様子 (1台1行)。"""
+
+    def __init__(self, parent):
+        super().__init__(parent, text="USB 通信トレイ")
+        self.rows: dict[int, tuple[tk.StringVar, ttk.Progressbar, ttk.Label]] = {}
+        self.none = ttk.Label(self, text="USB 通信トレイを探しています… (つながっていなければ USB ケーブルを確認してください)",
+                              foreground="gray")
+        self.none.pack(anchor="w", padx=8, pady=4)
+
+    def set_trays(self, numbers: list[int]):
+        for no in list(self.rows):
+            if no not in numbers:
+                self.update_tray(no, "gone", "", 0)
+        self.none.pack_forget() if numbers or self.rows else None
+
+    def update_tray(self, no: int, state: str, message: str, progress: float):
+        if no not in self.rows:
+            self.none.pack_forget()
+            frame = ttk.Frame(self)
+            frame.pack(fill="x", padx=8, pady=2)
+            ttk.Label(frame, text=f"トレイ{no}", width=7).pack(side="left")
+            bar = ttk.Progressbar(frame, length=140, maximum=1)
+            bar.pack(side="left", padx=6)
+            var = tk.StringVar()
+            label = ttk.Label(frame, textvariable=var)
+            label.pack(side="left", fill="x", expand=True)
+            self.rows[no] = (var, bar, label)
+        var, bar, label = self.rows[no]
+        text = message or TRAY_TEXT.get(state, "")
+        if state == "reading":
+            text = f"{message}  {progress * 100:.0f}%"
+        var.set(text)
+        bar.configure(value=progress if state in ("reading", "remove") else 0)
+        color = {"reading": "#1d4ed8", "remove": "#15803d", "error": "#c2410c", "gone": "gray"}.get(state, "")
+        label.configure(foreground=color)
+
+
+class Dispatcher:
+    """見張り役からの問い合わせを、今表示しているタブに渡す。"""
+
+    def __init__(self):
+        self.target = None
+
+    def should_extract(self, serial, tray_no):
+        if self.target is None:
+            return False, "名簿を開くと抽出を始めます"
+        return self.target.should_extract(serial, tray_no)
+
+    def progress(self, serial, value):
+        if self.target is not None and hasattr(self.target, "progress"):
+            self.target.progress(serial, value)
+
+    def extracted(self, raw, tray_no):
+        return self.target.extracted(raw, tray_no)
+
+    def failed(self, serial, tray_no, message):
+        if self.target is not None:
+            self.target.failed(serial, tray_no, message)
+
+
+# ====================================================================== まとめて作成
+
+FILTERS = {
+    "すべて": None,
+    "まだ": (PENDING,),
+    "抽出中・作成中": (READING, MAKING),
+    "完了": FINISHED,
+    "要対応": (ERROR,),
+}
+
+
+class BatchTab(ttk.Frame):
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self.app = app
+        self.session: BatchSession | None = None
+        self._refresh_pending = False
+
+        top = ttk.Frame(self)
+        top.pack(fill="x", padx=8, pady=(8, 4))
+        ttk.Button(top, text="名簿を開く…", command=self.open_roster).pack(side="left")
+        ttk.Button(top, text="空の名簿を保存…", command=self.save_blank).pack(side="left", padx=4)
+        self.roster_label = tk.StringVar(value="名簿 (CSV) を開いてください。列: 管理番号,氏名,ID,生年月日,性別,身長,体重")
+        ttk.Label(top, textvariable=self.roster_label).pack(side="left", padx=8)
+
+        self.trays = TrayPanel(self)
+        self.trays.pack(fill="x", padx=8, pady=4)
+
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", padx=8, pady=(6, 2))
+        self.counts = tk.StringVar()
+        ttk.Label(bar, textvariable=self.counts, font=("", 12, "bold")).pack(side="left")
+        self.filter = tk.StringVar(value="すべて")
+        f = ttk.Combobox(bar, textvariable=self.filter, values=list(FILTERS), state="readonly", width=12)
+        f.pack(side="right")
+        f.bind("<<ComboboxSelected>>", lambda _e: self.refresh())
+        ttk.Label(bar, text="表示:").pack(side="right", padx=4)
+
+        tf = ttk.Frame(self)
+        tf.pack(fill="both", expand=True, padx=8)
+        cols = ("number", "name", "status", "detail")
+        self.tree = ttk.Treeview(tf, columns=cols, show="headings", height=12, selectmode="browse")
+        for c, text, w in zip(cols, ("管理番号", "氏名", "状態", "詳細"), (70, 140, 120, 420)):
+            self.tree.heading(c, text=text)
+            self.tree.column(c, width=w, stretch=(c == "detail"), anchor="center" if c == "number" else "w")
+        sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        for tag, color in (("done", "#15803d"), ("error", "#c2410c"), ("busy", "#1d4ed8"), ("unassigned", "#b45309")):
+            self.tree.tag_configure(tag, foreground=color)
+        self.tree.bind("<Double-1>", lambda _e: self.on_double())
+
+        btns = ttk.Frame(self)
+        btns.pack(fill="x", padx=8, pady=6)
+        self.b_assign = ttk.Button(btns, text="管理番号を入力", command=self.assign_selected)
+        self.b_assign.pack(side="left")
+        self.b_redo = ttk.Button(btns, text="再抽出", command=self.redo_selected)
+        self.b_redo.pack(side="left", padx=4)
+        self.b_pdf = ttk.Button(btns, text="PDF を開く", command=self.open_selected_pdf)
+        self.b_pdf.pack(side="left", padx=4)
+        ttk.Button(btns, text="PDF のフォルダを開く", command=self.open_folder).pack(side="right")
+        ttk.Button(btns, text="全員の PDF を作り直す", command=self.remake_all).pack(side="right", padx=4)
+        ttk.Label(self, text="完了したトレイから活動量計を外し、次の活動量計を置いてください。"
+                             "ダブルクリック: 完了した人は PDF を開く / 未割り当てのセンサは管理番号を入力",
+                  foreground="gray").pack(anchor="w", padx=8, pady=(0, 6))
+        self.refresh()
+
+    # ------------------------------------------------------------ 名簿
+
+    def open_roster(self):
+        if self.app.manager_busy():
+            messagebox.showwarning("確認", "抽出中は名簿を切り替えられません。抽出が終わってから開いてください。")
+            return
+        path = filedialog.askopenfilename(title="名簿 (CSV) を選択", filetypes=[("CSV", "*.csv")],
+                                          initialdir=self.app.settings.get("roster_dir") or str(paths.app_dir()))
+        if not path:
+            return
+        tpl = self.app.current_template()
+        if tpl is None:
+            return
+        try:
+            session = BatchSession(path, tpl, self.app.correction.get(), self.app.ledger,
+                                   on_change=lambda: self.app.events.put(("batch_changed", None)))
+        except RosterError as e:
+            messagebox.showerror("名簿を読めません", str(e))
+            return
+        if self.session:
+            self.session.close()
+        self.session = session
+        self.app.settings["roster_dir"] = str(session.roster_path.parent)
+        self.app.save_settings()
+        self.roster_label.set(f"名簿: {session.roster_path.name} ({len(session.rows)} 人)  出力先: {session.folder}")
+        logging.info("名簿を開きました: %s (%d 人)", session.roster_path, len(session.rows))
+        self.app.dispatcher.target = session if self.app.active_tab() == "batch" else self.app.dispatcher.target
+        self.refresh()
+
+    def save_blank(self):
+        path = filedialog.asksaveasfilename(title="空の名簿を保存", defaultextension=".csv", initialfile="名簿.csv",
+                                            filetypes=[("CSV", "*.csv")])
+        if path:
+            write_blank(path)
+            messagebox.showinfo("保存しました", f"{path}\n\nExcel で開いて記入し、「CSV」で保存してください。\n"
+                                "生年月日は YYYY/MM/DD (例 1960/04/01)、性別は 男性 か 女性 です。")
+
+    def activate(self):
+        self.app.dispatcher.target = self.session
+
+    def options_changed(self):
+        if self.session:
+            tpl = self.app.current_template(quiet=True)
+            if tpl:
+                self.session.set_options(tpl, self.app.correction.get())
+
+    # ------------------------------------------------------------ 表
+
+    def schedule_refresh(self):
+        if not self._refresh_pending:
+            self._refresh_pending = True
+            self.after(250, self.refresh)
+
+    def refresh(self):
+        self._refresh_pending = False
+        s = self.session
+        if not s:
+            self.counts.set("")
+            return
+        wanted = FILTERS[self.filter.get()]
+        selected = self.tree.selection()
+        items = []
+        with s.lock:
+            for serial, u in s.unassigned.items():
+                if wanted is None or ERROR in (wanted or ()):
+                    st = "抽出中" if not u.raw_file else "未割り当て"
+                    detail = (f"センサ {serial}  " + (f"{u.message} {u.progress * 100:.0f}%" if not u.raw_file else u.message))
+                    items.append((f"u:{serial}", (u.number or "?", "", st, detail), "unassigned"))
+            for number, r in sorted(s.rows.items(), key=lambda kv: int(kv[0])):
+                if wanted is not None and r.status not in wanted:
+                    continue
+                detail = r.message
+                if r.status == READING:
+                    detail = f"{r.message} {r.progress * 100:.0f}%"
+                elif r.status in FINISHED and not r.message:
+                    detail = f"センサ {r.serial}"
+                tag = {DONE: "done", NO_DATA: "done", ERROR: "error", READING: "busy", MAKING: "busy"}.get(r.status, "")
+                items.append((f"r:{number}", (number.zfill(s.width), r.name, r.status, detail), tag))
+            c = s.counts()
+        existing = set(self.tree.get_children())
+        keep = {iid for iid, _, _ in items}
+        for iid in existing - keep:
+            self.tree.delete(iid)
+        for index, (iid, values, tag) in enumerate(items):
+            if iid in existing:
+                self.tree.item(iid, values=values, tags=(tag,))
+                self.tree.move(iid, "", index)
+            else:
+                self.tree.insert("", index, iid=iid, values=values, tags=(tag,))
+        if selected and self.tree.exists(selected[0]):
+            self.tree.selection_set(selected[0])
+        text = f"完了 {c['done']} / {c['total']} 人"
+        if c["reading"]:
+            text += f"   抽出・作成中 {c['reading']}"
+        if c["error"]:
+            text += f"   要対応 {c['error']}"
+        if c["unassigned"]:
+            text += f"   未割り当てのセンサ {c['unassigned']}"
+        self.counts.set(text)
+
+    def _selected(self):
+        sel = self.tree.selection()
+        return sel[0] if sel else None
+
+    def on_double(self):
+        iid = self._selected()
+        if not iid:
+            return
+        if iid.startswith("u:"):
+            self.assign_selected()
+        else:
+            self.open_selected_pdf()
+
+    def assign_selected(self):
+        iid, s = self._selected(), self.session
+        if not s or not iid or not iid.startswith("u:"):
+            messagebox.showinfo("確認", "表で「未割り当て」のセンサを選んでください。")
+            return
+        serial = iid[2:]
+        if not s.unassigned.get(serial) or not s.unassigned[serial].raw_file:
+            messagebox.showinfo("確認", "抽出が終わってから入力してください。")
+            return
+        text = simpledialog.askstring("管理番号を入力", f"センサ {serial} に貼ってあるシールの番号を入力してください。",
+                                      parent=self)
+        if not text:
+            return
+        try:
+            msg = s.assign(serial, text)
+        except SensorError as e:
+            if "数字" in str(e) or not messagebox.askyesno("確認", f"{e}\n\n台帳を書き換えて、この番号にしますか？"):
+                if "数字" in str(e):
+                    messagebox.showwarning("確認", str(e))
+                return
+            msg = s.assign(serial, text, replace=True)
+        self.app.log(msg)
+        self.refresh()
+
+    def redo_selected(self):
+        iid, s = self._selected(), self.session
+        if not s or not iid or not iid.startswith("r:"):
+            return
+        number = iid[2:]
+        row = s.rows[number]
+        if row.status in (READING, MAKING):
+            return
+        if row.status in FINISHED and not messagebox.askyesno(
+                "再抽出", f"{s.label(number)} さんは完了しています。もう一度抽出しますか？\n(PDF は上書きされます)"):
+            return
+        s.redo(number)
+        self.refresh()
+
+    def open_selected_pdf(self):
+        iid, s = self._selected(), self.session
+        if s and iid and iid.startswith("r:"):
+            pdf = s.rows[iid[2:]].pdf
+            if pdf:
+                self.app.open_file(pdf)
+
+    def open_folder(self):
+        if self.session:
+            folder = self.session.folder / "PDF"
+            self.app.open_file(folder if folder.exists() else self.session.folder)
+
+    def remake_all(self):
+        s = self.session
+        tpl = self.app.current_template()
+        if not s or not tpl:
+            return
+        if messagebox.askyesno("確認", f"完了した人の PDF を、テンプレート「{tpl.name}」で作り直しますか？"):
+            n = s.remake_pdfs(tpl, self.app.correction.get())
+            self.app.log(f"{n} 人分の PDF を作り直します")
+
+
+# ====================================================================== センサの登録
+
+class RegisterHandler:
+    def __init__(self, ledger: SensorLedger, events):
+        self.ledger, self.events = ledger, events
+
+    def should_extract(self, serial, tray_no):
+        number = self.ledger.number_of(serial)
+        self.events.put(("reg_serial", (serial, tray_no)))
+        if number:
+            return False, f"センサ {serial} は管理番号 {number} で登録済みです。取り外してください"
+        return False, f"センサ {serial}: 下の欄に管理番号を入力してください (取り外して次を置いても大丈夫です)"
+
+    def failed(self, *args):
+        pass
+
+
+class RegisterTab(ttk.Frame):
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self.app = app
+        self.handler = RegisterHandler(app.ledger, app.events)
+        self.pending: list[str] = []   # 管理番号の入力待ちのシリアル番号
+
+        ttk.Label(self, text="センサを通信トレイに置くと、シリアル番号を読み取ります (数秒)。"
+                             "シールの管理番号を入力して Enter を押してください。", wraplength=760).pack(anchor="w", padx=8, pady=(8, 4))
+        self.trays = TrayPanel(self)
+        self.trays.pack(fill="x", padx=8, pady=4)
+
+        box = ttk.LabelFrame(self, text="管理番号の入力")
+        box.pack(fill="x", padx=8, pady=6)
+        self.serial_var = tk.StringVar(value="センサを置いてください")
+        ttk.Label(box, textvariable=self.serial_var, font=("", 12, "bold")).pack(side="left", padx=8, pady=8)
+        self.number_var = tk.StringVar()
+        self.entry = ttk.Entry(box, textvariable=self.number_var, width=10, font=("", 14))
+        self.entry.pack(side="left", padx=4)
+        self.entry.bind("<Return>", lambda _e: self.register())
+        ttk.Button(box, text="登録", command=self.register).pack(side="left", padx=4)
+        ttk.Button(box, text="飛ばす", command=self.skip).pack(side="left", padx=4)
+        self.queue_var = tk.StringVar()
+        ttk.Label(box, textvariable=self.queue_var, foreground="gray").pack(side="left", padx=8)
+
+        lf = ttk.LabelFrame(self, text=f"センサ台帳 ({app.ledger.path})")
+        lf.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+        cols = ("number", "serial", "date", "memo")
+        self.tree = ttk.Treeview(lf, columns=cols, show="headings", height=10, selectmode="browse")
+        for c, text, w in zip(cols, ("管理番号", "シリアル番号", "登録日", "メモ"), (80, 120, 100, 300)):
+            self.tree.heading(c, text=text)
+            self.tree.column(c, width=w, anchor="center" if c != "memo" else "w", stretch=(c == "memo"))
+        sb = ttk.Scrollbar(lf, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        btns = ttk.Frame(self)
+        btns.pack(fill="x", padx=8, pady=(0, 8))
+        self.count_var = tk.StringVar()
+        ttk.Label(btns, textvariable=self.count_var).pack(side="left")
+        ttk.Button(btns, text="選んだ登録を削除", command=self.remove_selected).pack(side="right")
+        ttk.Button(btns, text="台帳のフォルダを開く", command=lambda: app.open_file(app.ledger.path)).pack(side="right", padx=4)
+        self.refresh()
+
+    def activate(self):
+        self.app.dispatcher.target = self.handler
+        self.entry.focus_set()
+
+    def refresh(self, highlight: str | None = None):
+        self.tree.delete(*self.tree.get_children())
+        sensors = self.app.ledger.all()
+        for s in sensors:
+            self.tree.insert("", "end", iid=s.serial, values=(s.number, s.serial, s.registered, s.memo))
+        self.count_var.set(f"登録済み {len(sensors)} 台")
+        if highlight and self.tree.exists(highlight):
+            self.tree.selection_set(highlight)
+            self.tree.see(highlight)
+        self._show_pending()
+
+    def on_serial(self, serial: str, tray_no: int):
+        number = self.app.ledger.number_of(serial)
+        if number:
+            self.refresh(highlight=serial)
+            self.app.log(f"トレイ{tray_no}: センサ {serial} は管理番号 {number} で登録済みです")
+            return
+        if serial not in self.pending:
+            self.pending.append(serial)
+            self.app.root.bell()
+        self._show_pending()
+
+    def _show_pending(self):
+        if self.pending:
+            self.serial_var.set(f"センサ {self.pending[0]} の管理番号:")
+            self.entry.state(["!disabled"])
+            self.entry.focus_set()
+        else:
+            self.serial_var.set("センサを置いてください")
+            self.number_var.set("")
+        rest = len(self.pending) - 1
+        self.queue_var.set(f"ほかに入力待ち {rest} 台: {', '.join(self.pending[1:4])}" if rest > 0 else "")
+
+    def register(self):
+        if not self.pending:
+            return
+        serial, text = self.pending[0], self.number_var.get().strip()
+        try:
+            normalize_number(text)
+            sensor = self.app.ledger.register(text, serial)
+        except SensorError as e:
+            if "数字" in str(e) or not text:
+                messagebox.showwarning("確認", str(e) if text else "管理番号を入力してください")
+                return
+            if not messagebox.askyesno("確認", f"{e}\n\n台帳を書き換えて、センサ {serial} を管理番号 {normalize_number(text)} にしますか？"):
+                return
+            sensor = self.app.ledger.register(text, serial, replace=True)
+        self.app.log(f"登録: 管理番号 {sensor.number} = センサ {serial}")
+        self.pending.pop(0)
+        self.number_var.set("")
+        self.refresh(highlight=serial)
+
+    def skip(self):
+        if self.pending:
+            self.pending.pop(0)
+            self.number_var.set("")
+            self._show_pending()
+
+    def remove_selected(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        serial = sel[0]
+        number = self.app.ledger.number_of(serial)
+        if messagebox.askyesno("確認", f"管理番号 {number} (センサ {serial}) の登録を削除しますか？"):
+            self.app.ledger.remove(serial)
+            self.app.log(f"登録を削除: 管理番号 {number} = センサ {serial}")
+            self.refresh()

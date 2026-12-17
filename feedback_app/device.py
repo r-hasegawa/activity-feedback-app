@@ -8,7 +8,7 @@ USB 通信トレイは USB HID 機器 (VID 0x0590 / PID 0x0094)。通信の仕�
     (実機で確認: 準備命令の応答 18 80 00 00 00 10 [16バイト] 00 DA)
   - 読み出しは 1 回 54 バイトまで
 
-※ 実機での確認前。通信内容はすべてログ (output/logs) に残すので、うまくいかないときはそれを見て直す。
+複数のトレイは差し口ごとに別の機器として見えるので、それぞれ開いて同時に使える (tray_watch.py)。
 """
 from __future__ import annotations
 
@@ -79,14 +79,32 @@ class Tray:
 
     @staticmethod
     def find() -> list[dict]:
+        """つながっている USB 通信トレイ (1台につき1つ。差し口ごとに path が違う)。"""
         import hid
-        return hid.enumerate(VENDOR_ID, PRODUCT_ID)
+        found, seen = [], set()
+        for info in hid.enumerate(VENDOR_ID, PRODUCT_ID):
+            if info.get("usage_page") not in (None, 0, 0xFF00) or info["path"] in seen:
+                continue
+            seen.add(info["path"])
+            found.append(info)
+        return found
 
-    def open(self) -> None:
+    @classmethod
+    def find_path(cls, path: bytes) -> bool:
+        """その差し口のトレイが今もつながっているか。"""
+        try:
+            return any(f["path"] == path for f in cls.find())
+        except Exception:
+            return False
+
+    def open(self, path: bytes | None = None) -> None:
+        """path を指定しなければ、見つかった最初のトレイを開く。"""
         found = self.find()
         if not found:
             raise DeviceError("USB 通信トレイが見つかりません。USB ケーブルの接続を確認してください。")
-        info = found[0]
+        info = next((f for f in found if f["path"] == path), None) if path else found[0]
+        if info is None:
+            raise DeviceError("USB 通信トレイが外されました。USB ケーブルの接続を確認してください。")
         log.info("USB 通信トレイ: %s", {k: info.get(k) for k in ("path", "product_string", "release_number", "usage_page", "usage")})
         dev = self._hid.device()
         try:
@@ -192,57 +210,89 @@ def _wait_for_meter(tray: "Tray", on_waiting: Callable[[], None] | None) -> byte
             time.sleep(0.5)
 
 
-def download(on_progress: Callable[[int, int], None] | None = None,
-             on_info: Callable[[str, datetime, datetime], None] | None = None,
-             on_waiting: Callable[[], None] | None = None) -> RawFile:
-    """トレイに置いた活動量計からデータを抽出する。"""
-    tray = Tray()
-    tray.open()
+def _abort(tray: "Tray") -> None:
     try:
-        # 準備 (シリアル番号)。活動量計が見つかるまで繰り返す
-        res = _require(_wait_for_meter(tray, on_waiting), 18)
-        serial = f"{res[12]:02d}{res[13] & 0x0F:02d}{res[16] * 256 + res[17]:04d}"
+        tray.transceive(CMD_ABORT, retry=1)
+    except Exception:
+        pass
+
+
+def parse_serial(setup_frame: bytes) -> str:
+    res = _require(setup_frame, 18)
+    return f"{res[12]:02d}{res[13] & 0x0F:02d}{res[16] * 256 + res[17]:04d}"
+
+
+def read_serial(path: bytes | None = None, on_waiting: Callable[[], None] | None = None) -> str:
+    """トレイに置いた活動量計のシリアル番号だけを読む (センサの登録用。数秒で終わる)。"""
+    tray = Tray()
+    tray.open(path)
+    try:
+        serial = parse_serial(_wait_for_meter(tray, on_waiting))
         time.sleep(WAIT_AFTER_SETUP)
-
-        # 計測開始日時・日数
-        res = _require(tray.transceive(cmd_read(INFO_ADDRESS, 0x20)), 29)
-        year = res[23] * 256 + res[22]
-        try:
-            start = datetime(year, res[24], res[25], res[26], res[27], res[28])
-        except ValueError as e:
-            raise DeviceError("活動量計に計測データがないか、計測開始日時が読み取れません。") from e
-        full_days = res[11] * 256 + res[10]
-        pos5min = res[13] * 256 + res[12]
-        end = start + timedelta(days=full_days, minutes=5 * pos5min)
-        data_days = full_days + (1 if pos5min > 0 else 0)
-        if data_days <= 0:
-            raise DeviceError("活動量計に計測データがありません。")
-        log.info("活動量計 %s: %s 〜 %s (%d 日分)", serial, start, end, data_days)
-        if on_info:
-            on_info(serial, start, end)
-
-        # 計測データ
-        total = data_days * DAY_BYTES
-        memory = bytearray()
-        address = DATA_ADDRESS
-        while len(memory) < total:
-            size = min(READ_CHUNK, total - len(memory))
-            res = _require(tray.transceive(cmd_read(address, size)), 6 + size)
-            memory += res[6:6 + size]
-            address += size
-            if on_progress:
-                on_progress(len(memory), total)
-
         tray.transceive(CMD_END)
-        log.info("抽出完了: %d バイト", total)
-        days = [bytes(memory[i:i + DAY_BYTES]) for i in range(0, total, DAY_BYTES)]
-        return RawFile(serial, start, end, datetime.now().replace(microsecond=0), days)
+        return serial
     except Exception as e:
-        log.warning("抽出失敗: %s\n直近の送受信:\n  %s", e, "\n  ".join(tray.recent))
-        try:
-            tray.transceive(CMD_ABORT, retry=1)
-        except Exception:
-            pass
+        log.warning("シリアル番号の読み取り失敗: %s\n直近の送受信:\n  %s", e, "\n  ".join(tray.recent))
+        _abort(tray)
         raise
     finally:
         tray.close()
+
+
+def download(on_progress: Callable[[int, int], None] | None = None,
+             on_info: Callable[[str, datetime, datetime], None] | None = None,
+             on_waiting: Callable[[], None] | None = None,
+             path: bytes | None = None) -> RawFile:
+    """トレイに置いた活動量計からデータを抽出する。path で使うトレイを選ぶ (省略すると最初のトレイ)。"""
+    tray = Tray()
+    tray.open(path)
+    try:
+        # 準備 (シリアル番号)。活動量計が見つかるまで繰り返す
+        serial = parse_serial(_wait_for_meter(tray, on_waiting))
+        time.sleep(WAIT_AFTER_SETUP)
+        return read_after_setup(tray, serial, on_progress, on_info)
+    except Exception as e:
+        log.warning("抽出失敗: %s\n直近の送受信:\n  %s", e, "\n  ".join(tray.recent))
+        _abort(tray)
+        raise
+    finally:
+        tray.close()
+
+
+def read_after_setup(tray: "Tray", serial: str,
+                     on_progress: Callable[[int, int], None] | None = None,
+                     on_info: Callable[[str, datetime, datetime], None] | None = None) -> RawFile:
+    """準備命令が通ったあとの活動量計から、計測データを最後まで読んで通信を終える。"""
+    # 計測開始日時・日数
+    res = _require(tray.transceive(cmd_read(INFO_ADDRESS, 0x20)), 29)
+    year = res[23] * 256 + res[22]
+    try:
+        start = datetime(year, res[24], res[25], res[26], res[27], res[28])
+    except ValueError as e:
+        raise DeviceError("活動量計に計測データがないか、計測開始日時が読み取れません。") from e
+    full_days = res[11] * 256 + res[10]
+    pos5min = res[13] * 256 + res[12]
+    end = start + timedelta(days=full_days, minutes=5 * pos5min)
+    data_days = full_days + (1 if pos5min > 0 else 0)
+    if data_days <= 0:
+        raise DeviceError("活動量計に計測データがありません。")
+    log.info("活動量計 %s: %s 〜 %s (%d 日分)", serial, start, end, data_days)
+    if on_info:
+        on_info(serial, start, end)
+
+    # 計測データ
+    total = data_days * DAY_BYTES
+    memory = bytearray()
+    address = DATA_ADDRESS
+    while len(memory) < total:
+        size = min(READ_CHUNK, total - len(memory))
+        res = _require(tray.transceive(cmd_read(address, size)), 6 + size)
+        memory += res[6:6 + size]
+        address += size
+        if on_progress:
+            on_progress(len(memory), total)
+
+    tray.transceive(CMD_END)
+    log.info("抽出完了: %s %d バイト", serial, total)
+    days = [bytes(memory[i:i + DAY_BYTES]) for i in range(0, total, DAY_BYTES)]
+    return RawFile(serial, start, end, datetime.now().replace(microsecond=0), days)
