@@ -1,0 +1,19 @@
+# 抽出データ・PDF・ログ (個人情報を含む)
+output/
+
+# 本物の背景画像 (研究室の連絡先・ロゴ入り)。公開しない。代わりに assets/placeholder/ を使う
+assets/backgrounds/
+
+# Python
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# PyInstaller
+build/
+dist/
+
+# OS
+.DS_Store
+Thumbs.db

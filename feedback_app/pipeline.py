@@ -1,0 +1,69 @@
+"""抽出した生データ → CSV → フィードバック PDF の一連の処理 (1人分)。
+
+出力先: output/
+  rawData/[シリアル]_[開始]_[終了].csv      抽出した生データ (控えとして全部残す)
+  [氏名]_[開始日]/
+      csv/                                 サマリ・10秒METs・1分METs の CSV
+      [ID]_summary.csv                     日ごとの集計
+      [氏名].pdf                           フィードバックレポート
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+
+from . import paths
+from .export import calc_age, calc_bmr, write_csv_folder
+from .rawdata import RawFile, to_measured
+from .report.daily_summary import CORRECTED_PREFIX, STAT_COLUMNS, build_daily_summary
+from .report.report import create_report
+
+
+@dataclass
+class Person:
+    name: str
+    birth: date
+    gender: int  # 0: 男性, 1: 女性
+    height: int  # cm
+    weight: int  # kg
+    subject_id: str = ""  # CSV のファイル名に使う。空ならシリアル番号
+
+
+def raw_dir() -> Path:
+    return paths.output_dir() / "rawData"
+
+
+def _safe(name: str) -> str:
+    """ファイル名に使えない文字を置き換える。"""
+    return re.sub(r'[\\/:*?"<>|\s]+', "_", name).strip("_") or "noname"
+
+
+def make_feedback(raw: RawFile, person: Person, correction: bool = True, output_dir: Path | None = None) -> Path:
+    """生データからフィードバック PDF を作り、PDF のパスを返す。"""
+    data = to_measured(raw)
+    out = Path(output_dir) if output_dir else paths.output_dir() / f"{_safe(person.name)}_{raw.start:%Y%m%d}"
+    csv_dir = out / "csv"
+    user_id = _safe(person.subject_id) if person.subject_id else raw.serial
+
+    # 基礎代謝は抽出時点の年齢、レポートの推奨値はデータ初日時点の年齢
+    bmr = calc_bmr(person.height, person.weight, calc_age(person.birth, raw.collected.date()), person.gender)
+    write_csv_folder(data, csv_dir, user_id, person.height, person.weight, bmr)
+
+    summary_df = build_daily_summary(str(csv_dir), correction)
+    if summary_df is None:
+        raise ValueError("10秒METsのCSVファイルが作れませんでした")
+    summary_df.to_csv(out / f"{user_id}_summary.csv", index=False, encoding="cp932")
+
+    if correction:
+        # 補正後の値を補正前の列名に置き換えてグラフに使う
+        summary_df = summary_df.drop(columns=STAT_COLUMNS)
+        summary_df.columns = summary_df.columns.str.replace(CORRECTED_PREFIX, "", regex=False)
+
+    pdf = out / f"{_safe(person.name)}.pdf"
+    age = calc_age(person.birth, pd.to_datetime(summary_df["日付"]).min().date())
+    create_report(summary_df, person.name, age, pdf, paths.assets_dir())
+    return pdf

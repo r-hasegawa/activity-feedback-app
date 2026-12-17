@@ -1,0 +1,248 @@
+"""USB 通信トレイを使った活動量計からのデータ抽出。
+
+USB 通信トレイは USB HID 機器 (VID 0x0590 / PID 0x0094)。通信の仕組み:
+  - 64 バイトの HID レポート (送信 ID 2 / 受信 ID 1) に、活動量計への命令を入れて送る
+  - 応答も 64 バイトのレポートで、先頭 (レポートID の後) が「長さ, 応答コード, ...」の応答フレーム
+  - 応答は 長さ, 0x80|命令番号, アドレス3バイト, サイズ, データ(サイズ分), 状態, XOR
+    状態 0 が成功。失敗時はデータなしで状態にエラーコード (0x65: 活動量計が見つからない)
+    (実機で確認: 準備命令の応答 18 80 00 00 00 10 [16バイト] 00 DA)
+  - 読み出しは 1 回 54 バイトまで
+
+※ 実機での確認前。通信内容はすべてログ (output/logs) に残すので、うまくいかないときはそれを見て直す。
+"""
+from __future__ import annotations
+
+import logging
+import time
+from collections import deque
+from datetime import datetime, timedelta
+from typing import Callable
+
+from .rawdata import DAY_BYTES, RawFile
+
+VENDOR_ID = 0x0590
+PRODUCT_ID = 0x0094
+REPORT_SIZE = 63         # レポートID を除いたレポートの長さ (記述子の Report Count 0x3F。ID 込みで 64 バイト)
+READ_CHUNK = 54          # 1 回の読み出しの最大 (これより大きいと 64 バイトのレポートに入らない)
+DATA_ADDRESS = 0x1000    # 計測データの先頭アドレス
+INFO_ADDRESS = 0x0850    # 計測開始日時などの情報
+RESPONSE_TIMEOUT_MS = 2000
+RETRY = 5
+# 命令の間の待ち時間。待たずに次の命令を送ると、トレイが 0xD1 を返し続ける状態になる
+# (USB を挿し直すまで戻らない)
+WAIT_AFTER_SETUP = 0.5   # 準備命令のあと
+WAIT_BEFORE_READ = 0.1   # 送信してから応答を読むまで
+
+log = logging.getLogger(__name__)
+
+
+class DeviceError(Exception):
+    """抽出に失敗したとき。メッセージは画面にそのまま出す。"""
+
+
+def _with_xor(command: list[int]) -> bytes:
+    """最後の1バイトを、それより前のバイトの XOR にする。"""
+    x = 0
+    for b in command[:-1]:
+        x ^= b
+    command[-1] = x
+    return bytes(command)
+
+
+CMD_SETUP = _with_xor([0x08, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00])  # 08 00 00 00 00 10 00 18
+CMD_END = _with_xor([0x08, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])    # 08 0F 00 00 00 00 00 07
+CMD_ABORT = _with_xor([0x08, 0x0F, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00])  # 08 0F FF FF FF 00 00 F8
+
+
+def cmd_read(address: int, size: int) -> bytes:
+    return _with_xor([0x08, 0x01, (address >> 16) & 0x3F, (address >> 8) & 0xFF, address & 0xFF, size, 0x00, 0x00])
+
+
+def _hex(data: bytes) -> str:
+    return " ".join(f"{b:02X}" for b in data)
+
+
+class Tray:
+    """USB 通信トレイとの送受信。"""
+
+    def __init__(self):
+        try:
+            import hid  # hidapi
+        except ImportError as e:
+            raise DeviceError("USB 通信用のライブラリ (hidapi) が見つかりません") from e
+        self._hid = hid
+        self.dev = None
+        self.report_id = 0
+        self.last_status = None
+        # 直近の送受信。ふだんはログに出さず、失敗したときだけ書き出す
+        self.recent: deque[str] = deque(maxlen=20)
+
+    @staticmethod
+    def find() -> list[dict]:
+        import hid
+        return hid.enumerate(VENDOR_ID, PRODUCT_ID)
+
+    def open(self) -> None:
+        found = self.find()
+        if not found:
+            raise DeviceError("USB 通信トレイが見つかりません。USB ケーブルの接続を確認してください。")
+        info = found[0]
+        log.info("USB 通信トレイ: %s", {k: info.get(k) for k in ("path", "product_string", "release_number", "usage_page", "usage")})
+        dev = self._hid.device()
+        try:
+            dev.open_path(info["path"])
+        except OSError as e:
+            raise DeviceError(f"USB 通信トレイを開けません。ほかのアプリが使っていないか確認してください。({e})") from e
+        self.dev = dev
+        self.report_id = self._detect_report_id()
+
+    def _detect_report_id(self) -> int:
+        """送信 (Output) レポートの Report ID。記述子に無ければ 0 (番号なし)。
+
+        USB 通信トレイは 受信(Input)=1 / 送信(Output)=2 / Feature=3。送信には Output の ID を使う。
+        """
+        try:
+            desc = bytes(self.dev.get_report_descriptor())
+        except Exception as e:  # 古い hidapi など
+            log.warning("report descriptor を読めません: %s", e)
+            return 0
+        log.debug("report descriptor: %s", _hex(desc))
+        current_id = 0
+        i = 0
+        while i < len(desc):
+            prefix = desc[i]
+            size = (0, 1, 2, 4)[prefix & 0x03]
+            tag = prefix & 0xFC
+            if tag == 0x84 and size >= 1:    # Report ID
+                current_id = desc[i + 1]
+            elif tag == 0x90:                # Output
+                return current_id
+            i += 1 + size
+        return current_id
+
+    def close(self) -> None:
+        if self.dev is not None:
+            try:
+                self.dev.close()
+            finally:
+                self.dev = None
+
+    def transceive(self, command: bytes, retry: int = RETRY) -> bytes:
+        """命令を送り、応答フレーム (先頭が長さ) を返す。"""
+        last_error = "応答がありません"
+        for attempt in range(retry):
+            report = bytes([self.report_id]) + command + bytes(REPORT_SIZE - len(command))
+            self.recent.append(f"send: {_hex(command)}")
+            if self.dev.write(report) < 0:
+                raise DeviceError("USB 通信トレイへの送信に失敗しました。")
+            time.sleep(WAIT_BEFORE_READ)
+            data = bytes(self.dev.read(REPORT_SIZE + 1, RESPONSE_TIMEOUT_MS))
+            self.recent.append(f"recv: {_hex(data[:48])}")
+            if not data:
+                last_error = "活動量計から応答がありません"
+                continue
+            if self.report_id:  # 番号付きレポートなら先頭は受信用の ID (このトレイは 1)
+                data = data[1:]
+            length = data[0]
+            if length < 2 or length > len(data):
+                last_error = f"応答の形式が想定と違います ({_hex(data[:8])})"
+                continue
+            frame = data[:length]
+            x = 0
+            for b in frame[:-1]:
+                x ^= b
+            if x != frame[-1] or frame[1] != (0x80 | command[1]):
+                last_error = f"応答が壊れています ({_hex(frame[:8])})"
+                continue
+            status = frame[-2]
+            self.last_status = status
+            if status != 0:  # 0x65: 活動量計が見つからない
+                last_error = ("活動量計が見つかりません。通信トレイの上にのせてください。" if status == 0x65
+                              else f"活動量計との通信でエラーが発生しました (コード 0x{status:02X})")
+                if status == 0xD1:
+                    raise DeviceError("通信トレイがエラー状態です。通信トレイの USB を挿し直してから、もう一度やり直してください。")
+                time.sleep(0.3)
+                continue
+            return frame
+        raise DeviceError(last_error)
+
+
+def _require(frame: bytes, length: int) -> bytes:
+    if len(frame) < length:
+        raise DeviceError(f"活動量計からの応答が短すぎます ({len(frame)} / {length} バイト)")
+    return frame
+
+
+WAIT_FOR_METER_SEC = 60
+NOT_READY = (0x65, 0x72)  # 0x65: 活動量計が見つからない / 0x72: 直前の通信の直後などでまだ応じない (置き直すと直る)
+
+
+def _wait_for_meter(tray: "Tray", on_waiting: Callable[[], None] | None) -> bytes:
+    deadline = time.time() + WAIT_FOR_METER_SEC
+    while True:
+        try:
+            return tray.transceive(CMD_SETUP, retry=1)
+        except DeviceError as e:
+            if tray.last_status not in NOT_READY or time.time() > deadline:
+                if tray.last_status in NOT_READY:
+                    raise DeviceError("活動量計が見つかりません。通信トレイの上にのせ直してから、もう一度やり直してください。") from e
+                raise
+            if on_waiting:
+                on_waiting()
+            time.sleep(0.5)
+
+
+def download(on_progress: Callable[[int, int], None] | None = None,
+             on_info: Callable[[str, datetime, datetime], None] | None = None,
+             on_waiting: Callable[[], None] | None = None) -> RawFile:
+    """トレイに置いた活動量計からデータを抽出する。"""
+    tray = Tray()
+    tray.open()
+    try:
+        # 準備 (シリアル番号)。活動量計が見つかるまで繰り返す
+        res = _require(_wait_for_meter(tray, on_waiting), 18)
+        serial = f"{res[12]:02d}{res[13] & 0x0F:02d}{res[16] * 256 + res[17]:04d}"
+        time.sleep(WAIT_AFTER_SETUP)
+
+        # 計測開始日時・日数
+        res = _require(tray.transceive(cmd_read(INFO_ADDRESS, 0x20)), 29)
+        year = res[23] * 256 + res[22]
+        try:
+            start = datetime(year, res[24], res[25], res[26], res[27], res[28])
+        except ValueError as e:
+            raise DeviceError("活動量計に計測データがないか、計測開始日時が読み取れません。") from e
+        full_days = res[11] * 256 + res[10]
+        pos5min = res[13] * 256 + res[12]
+        end = start + timedelta(days=full_days, minutes=5 * pos5min)
+        data_days = full_days + (1 if pos5min > 0 else 0)
+        if data_days <= 0:
+            raise DeviceError("活動量計に計測データがありません。")
+        log.info("活動量計 %s: %s 〜 %s (%d 日分)", serial, start, end, data_days)
+        if on_info:
+            on_info(serial, start, end)
+
+        # 計測データ
+        total = data_days * DAY_BYTES
+        memory = bytearray()
+        address = DATA_ADDRESS
+        while len(memory) < total:
+            size = min(READ_CHUNK, total - len(memory))
+            res = _require(tray.transceive(cmd_read(address, size)), 6 + size)
+            memory += res[6:6 + size]
+            address += size
+            if on_progress:
+                on_progress(len(memory), total)
+
+        tray.transceive(CMD_END)
+        log.info("抽出完了: %d バイト", total)
+        days = [bytes(memory[i:i + DAY_BYTES]) for i in range(0, total, DAY_BYTES)]
+        return RawFile(serial, start, end, datetime.now().replace(microsecond=0), days)
+    except Exception as e:
+        log.warning("抽出失敗: %s\n直近の送受信:\n  %s", e, "\n  ".join(tray.recent))
+        try:
+            tray.transceive(CMD_ABORT, retry=1)
+        except Exception:
+            pass
+        raise
+    finally:
+        tray.close()

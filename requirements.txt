@@ -1,0 +1,8 @@
+matplotlib==3.9.2
+numpy==2.1.2
+pandas==2.2.3
+pillow==10.4.0
+hidapi==0.16.0
+# 開発・ビルド用
+pytest
+pyinstaller==6.10.0
