@@ -17,8 +17,11 @@ venv/bin/python main.py
 ## 背景画像
 
 PDF の背景画像 (研究室の連絡先・ロゴ入り) はリポジトリに含めていない。
-本物の画像を `assets/backgrounds/` に置くとそれを使い、無ければグラフや氏名が入る位置だけを示した
-仮の画像 (`assets/placeholder/`) を使う。
+背景画像は次の順に探す。
+
+1. アプリと同じフォルダの `backgrounds/` (配布したアプリに後から本物の画像を添える場合)
+2. `assets/backgrounds/` (開発用。ここに置いてビルドするとアプリに同梱される)
+3. `assets/placeholder/` (グラフや氏名が入る位置だけを示した仮の画像)
 
 | ファイル | 使う場面 |
 |---|---|
@@ -69,3 +72,7 @@ venv/bin/python -m pytest tests
 ```sh
 venv/bin/pyinstaller --noconfirm FeedbackApp.spec   # Mac → dist/FeedbackApp.app, Windows → dist/FeedbackApp.exe
 ```
+
+GitHub でも作れる: Actions タブ →「アプリのビルド」→ Run workflow。終わった実行のページの Artifacts から
+`FeedbackApp-windows` (.exe) と `FeedbackApp-mac` (.app の zip) をダウンロードする。
+本物の背景画像は入らないので、配るときはアプリと同じフォルダに `backgrounds/` を作って画像を入れる。

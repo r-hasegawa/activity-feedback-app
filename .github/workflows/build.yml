@@ -1,0 +1,57 @@
+# アプリのビルド (Windows .exe / Mac .app)
+# GitHub の Actions タブ → 「アプリのビルド」→ Run workflow で実行し、
+# 完了した実行ページの Artifacts からダウンロードする。
+# 本物の背景画像はリポジトリに無いので、仮の背景画像入りでできる (README の「背景画像」を参照)。
+name: アプリのビルド
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: FeedbackApp-windows
+          - os: macos-latest
+            artifact: FeedbackApp-mac
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: ライブラリのインストール
+        run: pip install -r requirements.txt
+
+      - name: テスト
+        run: python -m pytest -q tests
+
+      - name: ビルド
+        run: pyinstaller --noconfirm FeedbackApp.spec
+
+      - name: Mac の .app を zip にまとめる
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent dist/FeedbackApp.app dist/FeedbackApp-mac.zip
+
+      - name: 成果物のアップロード (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/FeedbackApp.exe
+          if-no-files-found: error
+
+      - name: 成果物のアップロード (Mac)
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/FeedbackApp-mac.zip
+          if-no-files-found: error

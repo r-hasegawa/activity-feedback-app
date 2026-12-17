@@ -23,9 +23,17 @@ FONT_FILE = "rounded-mplus-1c-black.ttf"
 
 
 def background_path(assets_dir, name: str) -> Path:
-    """本物の背景画像 (assets/backgrounds) があればそれ、無ければ仮の画像 (assets/placeholder)。"""
-    real = Path(assets_dir) / "backgrounds" / name
-    return real if real.exists() else Path(assets_dir) / "placeholder" / name
+    """背景画像を次の順に探す。
+
+    1. アプリと同じフォルダの backgrounds/ (配布したアプリに後から本物の画像を添える場合)
+    2. assets/backgrounds/ (開発用。アプリに同梱される)
+    3. assets/placeholder/ (位置だけを示した仮の画像)
+    """
+    from .. import paths
+    for folder in (paths.app_dir() / "backgrounds", Path(assets_dir) / "backgrounds"):
+        if (folder / name).exists():
+            return folder / name
+    return Path(assets_dir) / "placeholder" / name
 
 # 各グラフの配置 (背景画像の座標系での左上と右下: x1, y1, x2, y2)
 #   0: 1週間の活動量と推奨値 / 1: 日ごとの Ex / 2: 歩数と推奨値 / 3: 日ごとの中高強度活動時間
