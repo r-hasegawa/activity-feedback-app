@@ -1,0 +1,319 @@
+{
+  "name": "見本 (シンプル)",
+  "paper": {
+    "size": "A4",
+    "orientation": "landscape"
+  },
+  "margin": 5,
+  "pages": {
+    "report": {
+      "elements": [
+        {
+          "type": "rect",
+          "x": 8,
+          "y": 8,
+          "w": 281,
+          "h": 18,
+          "fill": "#2E7D6B",
+          "radius": 2
+        },
+        {
+          "type": "text",
+          "text": "{name} さんの身体活動レポート",
+          "x": 14,
+          "y": 8,
+          "w": 170,
+          "h": 18,
+          "size": 16,
+          "color": "#FFFFFF",
+          "valign": "middle"
+        },
+        {
+          "type": "text",
+          "text": "対象期間: {period_start} 〜 {period_end}",
+          "x": 150,
+          "y": 8,
+          "w": 133,
+          "h": 18,
+          "size": 9,
+          "color": "#FFFFFF",
+          "align": "right",
+          "valign": "middle"
+        },
+        {
+          "type": "rect",
+          "x": 8,
+          "y": 30,
+          "w": 138,
+          "h": 82,
+          "fill": "#F4F8F6",
+          "stroke": "#B8CFC6",
+          "stroke_width": 0.3,
+          "radius": 2
+        },
+        {
+          "type": "text",
+          "text": "① 1週間の身体活動量 (3メッツ以上)",
+          "x": 12,
+          "y": 33,
+          "w": 130,
+          "h": 7,
+          "size": 11,
+          "color": "#2E7D6B"
+        },
+        {
+          "type": "chart",
+          "chart": "weekly_ex",
+          "x": 12,
+          "y": 42,
+          "w": 82,
+          "h": 58
+        },
+        {
+          "type": "text",
+          "text": "推奨値以上です。\nすばらしい！",
+          "x": 96,
+          "y": 52,
+          "w": 46,
+          "h": 30,
+          "size": 11,
+          "align": "center",
+          "valign": "middle",
+          "when": [
+            "ex_achieved"
+          ]
+        },
+        {
+          "type": "text",
+          "text": "推奨値まで\nあと少し！\n毎日10分多く\n体を動かしましょう",
+          "x": 96,
+          "y": 48,
+          "w": 46,
+          "h": 40,
+          "size": 10,
+          "align": "center",
+          "valign": "middle",
+          "when": [
+            "!ex_achieved"
+          ]
+        },
+        {
+          "type": "text",
+          "text": "メッツ・時: 活動の強さ(メッツ)×時間。安静時=1メッツ、普通の歩行=3メッツ。",
+          "x": 12,
+          "y": 102,
+          "w": 130,
+          "h": 8,
+          "size": 7,
+          "color": "#555555"
+        },
+        {
+          "type": "rect",
+          "x": 151,
+          "y": 30,
+          "w": 138,
+          "h": 82,
+          "fill": "#F4F8F6",
+          "stroke": "#B8CFC6",
+          "stroke_width": 0.3,
+          "radius": 2
+        },
+        {
+          "type": "text",
+          "text": "② 日ごとの身体活動量 (歩行 / 生活活動)",
+          "x": 155,
+          "y": 33,
+          "w": 130,
+          "h": 7,
+          "size": 11,
+          "color": "#2E7D6B"
+        },
+        {
+          "type": "chart",
+          "chart": "daily_ex",
+          "x": 155,
+          "y": 41,
+          "w": 130,
+          "h": 69,
+          "font_scale": 0.6
+        },
+        {
+          "type": "rect",
+          "x": 8,
+          "y": 116,
+          "w": 138,
+          "h": 72,
+          "fill": "#F4F8F6",
+          "stroke": "#B8CFC6",
+          "stroke_width": 0.3,
+          "radius": 2
+        },
+        {
+          "type": "text",
+          "text": "③ 歩数 (1日の平均)",
+          "x": 12,
+          "y": 119,
+          "w": 130,
+          "h": 7,
+          "size": 11,
+          "color": "#2E7D6B"
+        },
+        {
+          "type": "chart",
+          "chart": "steps",
+          "x": 12,
+          "y": 128,
+          "w": 82,
+          "h": 56
+        },
+        {
+          "type": "text",
+          "text": "1日平均\n{steps_avg} 歩\n推奨値達成！",
+          "x": 96,
+          "y": 135,
+          "w": 46,
+          "h": 36,
+          "size": 11,
+          "align": "center",
+          "valign": "middle",
+          "when": [
+            "steps_achieved"
+          ]
+        },
+        {
+          "type": "text",
+          "text": "1日平均\n{steps_avg} 歩\n\nご自分のペースで\n少しでも多く！",
+          "x": 96,
+          "y": 132,
+          "w": 46,
+          "h": 44,
+          "size": 10,
+          "align": "center",
+          "valign": "middle",
+          "when": [
+            "!steps_achieved"
+          ]
+        },
+        {
+          "type": "rect",
+          "x": 151,
+          "y": 116,
+          "w": 138,
+          "h": 72,
+          "fill": "#F4F8F6",
+          "stroke": "#B8CFC6",
+          "stroke_width": 0.3,
+          "radius": 2
+        },
+        {
+          "type": "text",
+          "text": "④ 中・高強度 (3メッツ以上) の活動時間",
+          "x": 155,
+          "y": 119,
+          "w": 130,
+          "h": 7,
+          "size": 11,
+          "color": "#2E7D6B"
+        },
+        {
+          "type": "chart",
+          "chart": "daily_mvpa",
+          "x": 155,
+          "y": 127,
+          "w": 130,
+          "h": 54,
+          "font_scale": 0.6
+        },
+        {
+          "type": "text",
+          "text": "破線: 1日22分 (週150分) の目安",
+          "x": 155,
+          "y": 182,
+          "w": 130,
+          "h": 5,
+          "size": 7,
+          "color": "#555555"
+        },
+        {
+          "type": "text",
+          "text": "* 装着時間が600分に満たない日は、600分に換算した値です。",
+          "x": 8,
+          "y": 191,
+          "w": 150,
+          "h": 5,
+          "size": 7,
+          "color": "#555555",
+          "when": [
+            "has_converted"
+          ]
+        },
+        {
+          "type": "text",
+          "text": "お問い合わせ先: (ここに連絡先を書きます)",
+          "x": 150,
+          "y": 191,
+          "w": 139,
+          "h": 5,
+          "size": 8,
+          "align": "right"
+        }
+      ]
+    },
+    "no_data": {
+      "paper": {
+        "size": "A4",
+        "orientation": "portrait"
+      },
+      "elements": [
+        {
+          "type": "rect",
+          "x": 10,
+          "y": 10,
+          "w": 190,
+          "h": 22,
+          "fill": "#2E7D6B",
+          "radius": 2
+        },
+        {
+          "type": "text",
+          "text": "身体活動レポート",
+          "x": 16,
+          "y": 10,
+          "w": 180,
+          "h": 22,
+          "size": 18,
+          "color": "#FFFFFF",
+          "valign": "middle"
+        },
+        {
+          "type": "text",
+          "text": "{name} さん",
+          "x": 16,
+          "y": 45,
+          "w": 178,
+          "h": 12,
+          "size": 16
+        },
+        {
+          "type": "text",
+          "text": "このたびは計測にご協力いただき、ありがとうございました。\n\n残念ながら、ご装着いただいた活動量計からは有効なデータが得られませんでした。活動量計や電池の不具合、または装着時間の不足が考えられます。\n\n次の機会がございましたら、ぜひ再度のご参加をご検討ください。",
+          "x": 16,
+          "y": 62,
+          "w": 178,
+          "h": 60,
+          "size": 11,
+          "line_spacing": 1.6
+        },
+        {
+          "type": "text",
+          "text": "お問い合わせ先: (ここに連絡先を書きます)",
+          "x": 16,
+          "y": 270,
+          "w": 178,
+          "h": 8,
+          "size": 9
+        }
+      ]
+    }
+  }
+}

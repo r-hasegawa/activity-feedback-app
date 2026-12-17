@@ -1,0 +1,1261 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>レポートのテンプレート作成</title>
+<style>
+@font-face { font-family: "ReportFont"; src: url("fonts/rounded-mplus-1c-black.ttf"); }
+:root {
+  --bg: #f3f4f6; --panel: #ffffff; --line: #d9dde3; --text: #1f2933; --muted: #6b7280;
+  --accent: #2e7d6b; --accent-soft: #e3f1ed; --warn: #c2410c; --sel: #2563eb;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font-family: system-ui, -apple-system, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+       font-size: 13px; color: var(--text); background: var(--bg); display: grid;
+       grid-template-rows: auto 1fr auto; grid-template-columns: 220px 1fr 290px; }
+header { grid-column: 1 / 4; display: flex; align-items: center; gap: 6px; padding: 8px 12px;
+         background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+header h1 { font-size: 15px; margin: 0 12px 0 0; color: var(--accent); white-space: nowrap; }
+header .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
+header .grow { flex: 1; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+button:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--accent); }
+button:disabled { opacity: .4; cursor: default; }
+button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+button.primary:hover { background: #256a5a; }
+input[type=text], input[type=number], select, textarea { border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; background: #fff; }
+input[type=number] { width: 70px; }
+aside { background: var(--panel); overflow-y: auto; padding: 10px 12px; }
+aside.left { border-right: 1px solid var(--line); }
+aside.right { border-left: 1px solid var(--line); }
+aside h2 { font-size: 12px; color: var(--muted); margin: 14px 0 6px; font-weight: 600; letter-spacing: .05em; }
+aside h2:first-child { margin-top: 0; }
+.palette button { display: block; width: 100%; text-align: left; margin-bottom: 5px; }
+.palette .chart-btn { padding-left: 18px; }
+.row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
+.row label { min-width: 52px; color: var(--muted); }
+.row .unit { color: var(--muted); }
+.grid2 { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 5px 6px; align-items: center; margin-bottom: 8px; }
+.grid2 label { color: var(--muted); }
+.grid2 input { width: 100%; }
+.tabs { display: flex; gap: 4px; margin-bottom: 6px; }
+.tabs button { flex: 1; }
+.tabs button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.hint { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.warn { color: var(--warn); font-size: 12px; line-height: 1.5; margin: 3px 0; }
+.ok { color: var(--accent); font-size: 12px; }
+main { overflow: auto; position: relative; padding: 30px; }
+#stage { margin: 0 auto; width: max-content; }
+#page { display: block; background: #fff; box-shadow: 0 2px 12px rgba(0,0,0,.18); touch-action: none; user-select: none; }
+#page text { font-family: "ReportFont", sans-serif; white-space: pre; }
+footer { grid-column: 1 / 4; padding: 5px 12px; background: var(--panel); border-top: 1px solid var(--line);
+         color: var(--muted); font-size: 12px; display: flex; gap: 16px; }
+textarea { width: 100%; min-height: 90px; resize: vertical; font-family: inherit; }
+.vars { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.vars button { padding: 2px 6px; font-size: 11px; }
+.cond { display: grid; grid-template-columns: 1fr auto; gap: 4px 6px; align-items: center; font-size: 12px; }
+.cond select { font-size: 12px; padding: 2px 4px; }
+.layer-list { list-style: none; padding: 0; margin: 0; }
+.layer-list li { padding: 4px 6px; border-radius: 4px; cursor: pointer; display: flex; gap: 6px; align-items: center; }
+.layer-list li:hover { background: var(--accent-soft); }
+.layer-list li.hidden-case { opacity: .45; }
+.layer-list .kind { color: var(--muted); font-size: 11px; min-width: 34px; }
+.btns { display: flex; gap: 4px; flex-wrap: wrap; margin: 6px 0; }
+.btns button { padding: 3px 7px; font-size: 12px; }
+.color { width: 36px; height: 26px; padding: 0 2px; border: 1px solid var(--line); border-radius: 5px; }
+.case-box { background: var(--accent-soft); border-radius: 6px; padding: 8px; }
+.drop-note { position: fixed; inset: 0; background: rgba(46,125,107,.15); border: 4px dashed var(--accent);
+             display: none; align-items: center; justify-content: center; font-size: 20px; color: var(--accent); z-index: 10; pointer-events: none; }
+body.dragging .drop-note { display: flex; }
+dialog { border: none; border-radius: 10px; padding: 20px 24px; max-width: 560px; box-shadow: 0 8px 30px rgba(0,0,0,.25); }
+dialog h3 { margin-top: 0; }
+dialog li { margin-bottom: 4px; line-height: 1.6; }
+kbd { background: #eee; border: 1px solid #ccc; border-radius: 3px; padding: 0 4px; font-size: 11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>レポートのテンプレート作成</h1>
+  <button id="btnNew">新規</button>
+  <button id="btnOpen" title="保存した zip を開く">開く</button>
+  <button id="btnOpenDir" title="テンプレートのフォルダを開く">フォルダを開く</button>
+  <button id="btnSample">見本を開く</button>
+  <button id="btnSave" class="primary">保存 (zip)</button>
+  <span class="sep"></span>
+  <button id="btnUndo" title="取り消し (Ctrl/⌘+Z)">↶ 取り消し</button>
+  <button id="btnRedo" title="やり直し (Ctrl/⌘+Shift+Z)">↷ やり直し</button>
+  <span class="sep"></span>
+  <button id="btnZoomOut">－</button>
+  <span id="zoomLabel" style="min-width:44px;text-align:center">100%</span>
+  <button id="btnZoomIn">＋</button>
+  <button id="btnZoomFit">全体</button>
+  <span class="grow"></span>
+  <button id="btnHelp">使い方</button>
+  <input type="file" id="fileZip" accept=".zip" hidden>
+  <input type="file" id="fileDir" webkitdirectory hidden>
+  <input type="file" id="fileImage" accept="image/png,image/jpeg" hidden>
+  <input type="file" id="fileFont" accept=".ttf,.otf" hidden>
+</header>
+
+<aside class="left">
+  <h2>テンプレート</h2>
+  <div class="row"><input type="text" id="tplName" style="width:100%" placeholder="表示名 (例: ○○市 健康教室)"></div>
+  <div class="row"><label>フォルダ名</label><input type="text" id="tplId" style="flex:1;min-width:0" placeholder="半角英数 (例: city-a)"></div>
+
+  <h2>ページ</h2>
+  <div class="tabs">
+    <button id="tabReport" class="on">レポート</button>
+    <button id="tabNoData">データなし</button>
+  </div>
+  <div class="hint" id="pageHint"></div>
+
+  <h2>用紙</h2>
+  <div id="paperSame" class="row" hidden><label><input type="checkbox" id="chkSamePaper"> レポートと同じ用紙</label></div>
+  <div id="paperBox">
+    <div class="row"><label>大きさ</label>
+      <select id="paperSize">
+        <option>A4</option><option>A3</option><option>A5</option><option>B4</option><option>B5</option><option>Letter</option>
+        <option value="custom">mm で指定</option>
+      </select>
+    </div>
+    <div class="row" id="orientRow"><label>向き</label>
+      <select id="paperOrient"><option value="landscape">横</option><option value="portrait">縦</option></select>
+    </div>
+    <div class="row" id="customRow" hidden><label>幅×高さ</label>
+      <input type="number" id="paperW" min="50" max="1000" step="1"> × <input type="number" id="paperH" min="50" max="1000" step="1"><span class="unit">mm</span>
+    </div>
+  </div>
+  <div class="row"><label>印刷の余白</label><input type="number" id="margin" min="0" max="30" step="0.5"><span class="unit">mm</span></div>
+  <div class="hint">赤い点線より外は、印刷で切れることがあります。</div>
+
+  <h2>部品を置く</h2>
+  <div class="palette">
+    <button data-add="text">＋ 文章</button>
+    <button data-add="image">＋ 画像 (ロゴ・イラスト)</button>
+    <button data-add="rect">＋ 四角形 (枠・帯)</button>
+    <button data-add="background">＋ 背景画像を敷く</button>
+    <div class="hint" style="margin:8px 0 4px">グラフ</div>
+    <button class="chart-btn" data-add="chart:weekly_ex">① 1週間の身体活動量</button>
+    <button class="chart-btn" data-add="chart:daily_ex">② 日ごとの身体活動量</button>
+    <button class="chart-btn" data-add="chart:steps">③ 歩数 (1日平均)</button>
+    <button class="chart-btn" data-add="chart:daily_mvpa">④ 中・高強度の活動時間</button>
+  </div>
+  <div class="hint" style="margin-top:6px">画像ファイルを紙の上にドラッグしても置けます。</div>
+
+  <h2>文字のフォント</h2>
+  <div class="row"><span id="fontName" class="hint" style="flex:1">アプリ標準 (丸ゴシック)</span></div>
+  <div class="btns"><button id="btnFont">変更…</button><button id="btnFontReset">標準に戻す</button></div>
+
+  <h2>表示</h2>
+  <div class="row"><label><input type="checkbox" id="chkSnap" checked> 吸い付き</label></div>
+  <div class="row"><label><input type="checkbox" id="chkGrid"> 10mm の目盛り</label></div>
+  <div class="row"><label><input type="checkbox" id="chkBoxes" checked> 文章の枠を表示</label></div>
+</aside>
+
+<main id="main">
+  <div id="stage"><svg id="page" xmlns="http://www.w3.org/2000/svg"></svg></div>
+</main>
+
+<aside class="right">
+  <div class="case-box" id="caseBox">
+    <h2 style="margin-top:0">表示する場合</h2>
+    <select id="caseSel" style="width:100%"></select>
+    <div class="hint" id="caseHint" style="margin-top:4px"></div>
+  </div>
+  <div id="props"></div>
+  <h2>確認</h2>
+  <div id="checks"></div>
+</aside>
+
+<footer>
+  <span id="status">準備中…</span>
+  <span id="pos"></span>
+</footer>
+
+<div class="drop-note">ここに画像を落とすと、紙の上に置きます</div>
+
+<dialog id="helpDlg">
+  <h3>使い方</h3>
+  <ol>
+    <li>左の「部品を置く」から、文章・画像・四角形・グラフを紙の上に置きます。</li>
+    <li>部品はドラッグで動かし、四隅や辺の □ を引っ張って大きさを変えます。矢印キーで 1mm (Shift で 10mm) ずつ動きます。</li>
+    <li>右の欄で、文章の中身・文字の大きさ・色や、表示する条件を変えます。<br>
+        「{name}」のような差し込みは、PDF を作るときに氏名などに置き換わります。</li>
+    <li>右上の「表示する場合」を切り替えると、その人の結果のときに実際に出る部品だけが見えます。</li>
+    <li>「データなし」のページは、有効なデータが1日も無い人に出すページです。</li>
+    <li>「保存 (zip)」で保存します。zip をアプリと同じフォルダの <b>templates</b> に入れると、
+        アプリの「レポートのテンプレート」に出てきます。アプリの「試し刷り」で、すべての場合の PDF を確認してください。</li>
+  </ol>
+  <p class="hint">キー操作: <kbd>Delete</kbd> 削除 / <kbd>⌘/Ctrl</kbd>+<kbd>D</kbd> 複製 / <kbd>⌘/Ctrl</kbd>+<kbd>Z</kbd> 取り消し /
+     <kbd>Alt</kbd> を押しながら動かすと吸い付きなし</p>
+  <p class="hint">画像やテンプレートはこのパソコンの中だけで扱い、どこにも送信しません。</p>
+  <div style="text-align:right"><button onclick="helpDlg.close()">閉じる</button></div>
+</dialog>
+
+<script>
+"use strict";
+// ======================================================================= 定数 (アプリの template.py と合わせる)
+const PAPER_SIZES = { A3: [297, 420], A4: [210, 297], A5: [148, 210], B4: [257, 364], B5: [182, 257], Letter: [215.9, 279.4] };
+const PT = 25.4 / 72;              // 1pt = mm
+const FONT_STACK = '"ReportFont", sans-serif';
+const CHARTS = {
+  weekly_ex: "① 1週間の身体活動量と推奨値",
+  daily_ex: "② 日ごとの身体活動量",
+  steps: "③ 歩数(1日平均)と推奨値",
+  daily_mvpa: "④ 中・高強度の活動時間",
+};
+const FLAGS = {
+  ex_achieved: "身体活動量が推奨値を達成",
+  steps_achieved: "歩数が推奨値を達成",
+  both_achieved: "身体活動量・歩数とも達成",
+  senior: "65歳以上",
+  has_converted: "装着時間を換算した日がある",
+  has_estimated: "7日に足りず推測値の日がある",
+};
+const VARIABLES = {
+  name: "氏名", age: "年齢", target_group: "推奨値の対象", ex_week: "1週間の身体活動量",
+  ex_target: "身体活動量の推奨値", ex_percent: "身体活動量の達成度(%)", steps_avg: "1日平均の歩数",
+  steps_target: "歩数の推奨値", steps_percent: "歩数の達成度(%)", mvpa_avg: "中・高強度の時間(分/日)",
+  period_start: "期間の初日", period_end: "期間の最終日",
+};
+const NO_DATA_VARS = ["name", "age", "target_group", "ex_target", "steps_target"];
+const TYPE_LABEL = { text: "文章", image: "画像", rect: "四角", chart: "グラフ" };
+
+// 「表示する場合」: アプリの試し刷り (preview.py) と同じ6つの場合
+const BASE_VARS = { name: "見本 花子", age: "45", target_group: "18〜64歳", ex_target: "23", steps_target: "8,000",
+  period_start: "6月6日(土)", period_end: "6月12日(金)", mvpa_avg: "42" };
+const CASES = [
+  { id: "all", label: "条件を無視してすべて表示" },
+  { id: "both", label: "1. 両方達成", flags: { ex_achieved: 1, steps_achieved: 1, both_achieved: 1 },
+    vars: { ex_week: "29.7", ex_percent: "129", steps_avg: "9,310", steps_percent: "116" } },
+  { id: "ex", label: "2. 身体活動量のみ達成", flags: { ex_achieved: 1 },
+    vars: { ex_week: "29.7", ex_percent: "129", steps_avg: "5,102", steps_percent: "64" } },
+  { id: "steps", label: "3. 歩数のみ達成", flags: { steps_achieved: 1 },
+    vars: { ex_week: "12.7", ex_percent: "55", steps_avg: "9,310", steps_percent: "116" } },
+  { id: "none", label: "4. どちらも未達成", flags: {},
+    vars: { ex_week: "12.7", ex_percent: "55", steps_avg: "5,102", steps_percent: "64" } },
+  { id: "senior", label: "5. 65歳以上 (換算・推測値あり)", flags: { ex_achieved: 1, senior: 1, has_converted: 1, has_estimated: 1 },
+    vars: { name: "見本 一郎", age: "72", target_group: "65歳以上", ex_target: "15", steps_target: "6,000",
+            ex_week: "18.1", ex_percent: "121", steps_avg: "5,980", steps_percent: "100", mvpa_avg: "31",
+            period_end: "6月10日(水)" } },
+];
+
+// ======================================================================= 状態
+let tpl;                       // template.json の中身 (部品には編集用の _id が付く)
+let assets = new Map();        // "images/logo.png" → {blob, url}
+let fontAsset = null;          // {path, blob, family}
+let pageKind = "report";
+let caseId = "all";
+let selectedId = null;
+let zoom = 1;                  // 1 = 1mm あたり 3px
+let undoStack = [], redoStack = [];
+let dirty = false;
+let nextId = 1;
+const $ = (id) => document.getElementById(id);
+const svg = $("page");
+const SVGNS = "http://www.w3.org/2000/svg";
+
+function newTemplate() {
+  return {
+    name: "新しいテンプレート", paper: { size: "A4", orientation: "landscape" }, margin: 5,
+    pages: { report: { elements: [] }, no_data: { paper: { size: "A4", orientation: "portrait" }, elements: [] } },
+  };
+}
+
+function assignIds(t) {
+  for (const k of ["report", "no_data"]) for (const el of t.pages[k].elements) if (!el._id) el._id = nextId++;
+  return t;
+}
+
+function paperOf(kind) {
+  const p = (kind === "no_data" && tpl.pages.no_data.paper) || tpl.paper;
+  if (p.width && p.height) return [ +p.width, +p.height ];
+  const [w, h] = PAPER_SIZES[p.size || "A4"] || PAPER_SIZES.A4;
+  return (p.orientation || "portrait") === "landscape" ? [h, w] : [w, h];
+}
+
+const elements = () => tpl.pages[pageKind].elements;
+const findEl = (id) => elements().find((e) => e._id === id);
+const currentCase = () => CASES.find((c) => c.id === caseId);
+
+function flagsNow() {
+  const c = currentCase();
+  if (pageKind === "no_data") return null;
+  if (!c.flags) return null; // すべて表示
+  return c.flags;
+}
+
+function varsNow() {
+  const c = pageKind === "no_data" ? CASES[1] : (currentCase().vars ? currentCase() : CASES[1]);
+  return { ...BASE_VARS, ...(c.vars || {}) };
+}
+
+function visible(el) {
+  const f = flagsNow();
+  if (!f) return true;
+  for (const cond of el.when || []) {
+    const want = !cond.startsWith("!");
+    if (!!f[cond.replace(/^!/, "")] !== want) return false;
+  }
+  return true;
+}
+
+// ======================================================================= 取り消し
+function snapshot() { return JSON.stringify(tpl); }
+function pushUndo() {
+  undoStack.push(snapshot());
+  if (undoStack.length > 200) undoStack.shift();
+  redoStack = [];
+  dirty = true;
+  updateUndoButtons();
+}
+function undo() {
+  if (!undoStack.length) return;
+  redoStack.push(snapshot());
+  tpl = JSON.parse(undoStack.pop());
+  if (selectedId && !findEl(selectedId)) selectedId = null;
+  refreshAll();
+}
+function redo() {
+  if (!redoStack.length) return;
+  undoStack.push(snapshot());
+  tpl = JSON.parse(redoStack.pop());
+  if (selectedId && !findEl(selectedId)) selectedId = null;
+  refreshAll();
+}
+function updateUndoButtons() { $("btnUndo").disabled = !undoStack.length; $("btnRedo").disabled = !redoStack.length; }
+
+// ======================================================================= 文字の幅 (アプリと同じく1文字ずつ折り返す)
+const measureCtx = document.createElement("canvas").getContext("2d");
+function textWidth(str, sizeMm) {
+  measureCtx.font = `100px ${currentFontFamily()}`;
+  return measureCtx.measureText(str).width * sizeMm / 100;
+}
+function wrapText(text, sizeMm, widthMm) {
+  const lines = [];
+  for (const para of text.split("\n")) {
+    let line = "";
+    for (const ch of para) {
+      if (line && textWidth(line + ch, sizeMm) > widthMm) { lines.push(line); line = ch; }
+      else line += ch;
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+function fillVars(text, vars) {
+  return text.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
+}
+function currentFontFamily() { return fontAsset ? `"${fontAsset.family}", ${FONT_STACK}` : FONT_STACK; }
+
+// ======================================================================= 描画
+function el$(tag, attrs = {}, parent) {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null) n.setAttribute(k, v);
+  if (parent) parent.appendChild(n);
+  return n;
+}
+
+const PX_PER_MM = 3;
+function render() {
+  const [pw, ph] = paperOf(pageKind);
+  svg.setAttribute("viewBox", `0 0 ${pw} ${ph}`);
+  svg.setAttribute("width", pw * PX_PER_MM * zoom);
+  svg.setAttribute("height", ph * PX_PER_MM * zoom);
+  svg.innerHTML = "";
+  const defs = el$("defs", {}, svg);
+  const content = el$("g", {}, svg);
+  const vars = varsNow();
+
+  if ($("chkGrid").checked) {
+    const g = el$("g", { "pointer-events": "none" }, svg);
+    for (let x = 10; x < pw; x += 10) el$("line", { x1: x, y1: 0, x2: x, y2: ph, stroke: x % 50 ? "#dbe7f6" : "#a9c6ea", "stroke-width": 0.2 }, g);
+    for (let y = 10; y < ph; y += 10) el$("line", { x1: 0, y1: y, x2: pw, y2: y, stroke: y % 50 ? "#dbe7f6" : "#a9c6ea", "stroke-width": 0.2 }, g);
+    svg.insertBefore(g, content);
+  }
+
+  for (const el of elements()) {
+    if (!visible(el)) continue;
+    const g = el$("g", { "data-id": el._id }, content);
+    drawElement(g, el, vars, defs);
+    // つかむための透明な面
+    el$("rect", { x: el.x, y: el.y, width: Math.max(el.w, 0.1), height: Math.max(el.h, 0.1), fill: "transparent",
+                  class: "hit", "data-id": el._id, style: "cursor:move" }, g);
+  }
+
+  // 印刷の余白
+  const m = +tpl.margin || 0;
+  if (m > 0) el$("rect", { x: m, y: m, width: pw - 2 * m, height: ph - 2 * m, fill: "none", stroke: "#e03030",
+    "stroke-width": 0.3, "stroke-dasharray": "2 1.2", "pointer-events": "none", "vector-effect": "non-scaling-stroke" }, svg);
+
+  el$("g", { id: "guides", "pointer-events": "none" }, svg);
+  drawSelection();
+  $("zoomLabel").textContent = Math.round(zoom * 100) + "%";
+}
+
+function drawElement(g, el, vars, defs) {
+  const { x, y, w, h } = el;
+  if (el.type === "rect") {
+    const fill = el.fill || "none", stroke = el.stroke || "none";
+    el$("rect", { x, y, width: w, height: h, rx: +el.radius || 0, fill, stroke,
+                  "stroke-width": stroke === "none" ? 0 : (+el.stroke_width || 0.3) }, g);
+    if (fill === "none" && stroke === "none")
+      el$("rect", { x, y, width: w, height: h, fill: "none", stroke: "#aaa", "stroke-width": 0.3, "stroke-dasharray": "1 1", "vector-effect": "non-scaling-stroke" }, g);
+  } else if (el.type === "image") {
+    const a = assets.get(el.src);
+    if (a) {
+      const par = { contain: "xMidYMid meet", cover: "xMidYMid slice", stretch: "none" }[el.fit || "contain"];
+      el$("image", { x, y, width: w, height: h, href: a.url, preserveAspectRatio: par }, g);
+    } else {
+      el$("rect", { x, y, width: w, height: h, fill: "#fde8e8", stroke: "#e03030", "stroke-width": 0.3 }, g);
+      textLine(g, x + w / 2, y + h / 2, `画像がありません: ${el.src || ""}`, 3, "#e03030", "middle");
+    }
+  } else if (el.type === "chart") {
+    drawChartMock(g, el);
+  } else if (el.type === "text") {
+    drawText(g, el, vars);
+  }
+}
+
+function textLine(g, x, y, str, sizeMm, color, anchor = "start", extra = {}) {
+  const t = el$("text", { x, y, "font-size": sizeMm, fill: color, "text-anchor": anchor, "font-family": currentFontFamily(), ...extra }, g);
+  t.textContent = str;
+  return t;
+}
+
+function drawText(g, el, vars) {
+  const size = (+el.size || 10) * PT;
+  const leading = size * (+el.line_spacing || 1.3);
+  const text = pageKind === "no_data" ? fillVars(el.text || "", vars) : fillVars(el.text || "", vars);
+  const lines = wrapText(text, size, el.w);
+  const block = size + leading * (lines.length - 1);
+  let top = el.y;
+  if (el.valign === "middle") top = el.y + (el.h - block) / 2;
+  else if (el.valign === "bottom") top = el.y + el.h - block;
+  const align = el.align || "left";
+  const anchor = { left: "start", center: "middle", right: "end" }[align];
+  const ax = align === "center" ? el.x + el.w / 2 : align === "right" ? el.x + el.w : el.x;
+  if ($("chkBoxes").checked)
+    el$("rect", { x: el.x, y: el.y, width: el.w, height: el.h, fill: "none", stroke: "#9ab", "stroke-width": 0.2,
+                  "stroke-dasharray": "1 0.8", "vector-effect": "non-scaling-stroke", "pointer-events": "none" }, g);
+  lines.forEach((line, i) => textLine(g, ax, top + size * 0.88 + leading * i, line, size, el.color || "#000000", anchor));
+  if (top + block > el.y + el.h + 0.3 || top < el.y - 0.3)
+    el$("rect", { x: el.x, y: el.y, width: el.w, height: el.h, fill: "none", stroke: "#f59e0b", "stroke-width": 0.4, "vector-effect": "non-scaling-stroke" }, g);
+}
+
+// グラフの見本 (アプリの charts.py の見た目に似せた簡易版。文字の大きさの比率も合わせている)
+function drawChartMock(g, el) {
+  const W = 100, H = 100 * el.h / el.w;
+  const inner = el$("svg", { x: el.x, y: el.y, width: el.w, height: el.h, viewBox: `0 0 ${W} ${H}`, overflow: "hidden" }, g);
+  const fs = 4.34 * (+el.font_scale || 1);
+  const c = currentCase().vars ? currentCase() : CASES[1];
+  const v = { ...BASE_VARS, ...c.vars };
+  const flags = c.flags || {};
+  const estimated = !!flags.has_estimated;
+  const label = (x, y, s, opt = {}) => {
+    const t = el$("text", { x, y, "font-size": opt.size || fs, "text-anchor": opt.anchor || "middle", fill: opt.color || "#000",
+                            "font-family": currentFontFamily(), transform: opt.rotate ? `rotate(${opt.rotate} ${x} ${y})` : null }, inner);
+    t.textContent = s;
+  };
+  const twoBars = el.chart === "weekly_ex" || el.chart === "steps";
+  const left = fs * 2.6, right = W - 2, top = fs * 0.8;
+  const bottom = H - (twoBars ? fs * 2.9 : fs * 5.4);
+  if (bottom - top < 5) { label(W / 2, H / 2, CHARTS[el.chart], { size: Math.min(fs, H / 3) }); return; }
+  el$("line", { x1: left, y1: top, x2: left, y2: bottom, stroke: "#000", "stroke-width": 0.35 }, inner);
+  el$("line", { x1: left, y1: bottom, x2: right, y2: bottom, stroke: "#000", "stroke-width": 0.35 }, inner);
+  const yOf = (val, max) => bottom - (bottom - top) * val / max;
+  if (twoBars) {
+    const pct = +(el.chart === "weekly_ex" ? v.ex_percent : v.steps_percent);
+    const max = Math.max(pct, 100) * 1.05;
+    [0, 25, 50, 75, 100].forEach((t) => label(left - 1.2, yOf(t, max) + fs * 0.35, String(t), { anchor: "end", size: fs * 0.8 }));
+    el$("line", { x1: left, y1: yOf(100, max), x2: right, y2: yOf(100, max), stroke: "#000", "stroke-width": 0.3, "stroke-dasharray": "1.5 1" }, inner);
+    const bw = (right - left) / 2.4;
+    [[pct, "#ffb6c1", el.chart === "weekly_ex" ? `${v.ex_week}` : `${v.steps_avg.replace(",", "")} 歩`],
+     [100, "#d3d3d3", el.chart === "weekly_ex" ? `${v.ex_target}.0` : `${v.steps_target.replace(",", "")} 歩`]]
+      .forEach(([p, color, txt], i) => {
+        const bx = left + (right - left) * (i + 0.5) / 2 - bw / 2;
+        el$("rect", { x: bx, y: yOf(p, max), width: bw, height: bottom - yOf(p, max), fill: color }, inner);
+        label(bx + bw / 2, (yOf(p, max) + bottom) / 2, txt, { size: fs * 0.9 });
+        label(bx + bw / 2, bottom + fs * 1.1, i === 0 ? "あなたの" : `${v.target_group}の推奨値`, { size: fs * 0.85 });
+        label(bx + bw / 2, bottom + fs * 2.1, i === 0 ? (el.chart === "steps" ? "歩数(1日平均)" : "1週間の活動量") : "(厚生労働省)", { size: fs * 0.85 });
+      });
+  } else {
+    const days = ["06/06 (土)", "06/07 (日)", "06/08 (月)", "06/09 (火)", "06/10 (水)", "06/11 (木)", "06/12 (金)"];
+    const ex = flags.ex_achieved;
+    const a = el.chart === "daily_ex" ? [1.5, 2.2, 0.9, 1.1, 1.8, 2.4, 1.2] : [25, 27, 29, 31, 33, 35, 37];
+    const b = el.chart === "daily_ex" ? [2.0, 1.4, 1.1, 0.8, 1.6, 2.2, 1.0] : [0, 2, 4, 0, 2, 4, 0];
+    const k = ex ? 1.4 : 0.6;
+    const max = Math.max(...a.map((x, i) => (x + b[i]) * k)) * 1.1;
+    const n = 7, slot = (right - left) / n, bw = slot * 0.8;
+    const colors = el.chart === "daily_ex" ? ["#6495ed", "#ff8c00"] : ["#ff99cc", "#ff0000"];
+    if (el.chart === "daily_mvpa") el$("line", { x1: left, y1: yOf(22, max), x2: right, y2: yOf(22, max), stroke: "#000", "stroke-width": 0.3, "stroke-dasharray": "1.5 1" }, inner);
+    for (let i = 0; i < n; i++) {
+      const gray = estimated && (i >= 5 || i === 1 || i === 3);
+      const bx = left + slot * i + (slot - bw) / 2;
+      const h1 = a[i] * k, h2 = b[i] * k;
+      el$("rect", { x: bx, y: yOf(h1, max), width: bw, height: bottom - yOf(h1, max), fill: gray ? "#d3d3d3" : colors[0] }, inner);
+      el$("rect", { x: bx, y: yOf(h1 + h2, max), width: bw, height: yOf(h1, max) - yOf(h1 + h2, max), fill: gray ? "#808080" : colors[1] }, inner);
+      if (el.chart === "daily_ex") {
+        label(bx + bw / 2, (yOf(h1, max) + bottom) / 2 + fs * 0.3, h1.toFixed(1), { size: fs * 0.7 });
+        label(bx + bw / 2, (yOf(h1 + h2, max) + yOf(h1, max)) / 2 + fs * 0.3, h2.toFixed(1), { size: fs * 0.7 });
+      }
+      let d = estimated && i >= 5 ? "推測値" : days[i];
+      if (estimated && (i === 1 || i === 3)) d += "*";
+      const color = i === 0 && !(estimated && i >= 5) ? "#0000cd" : i === 1 ? "#dc143c" : "#000";
+      label(bx + bw / 2 - fs * 0.2, bottom + fs * 0.6, d, { anchor: "end", rotate: -70, size: fs * 0.8, color });
+    }
+  }
+}
+
+function drawSelection() {
+  const old = svg.querySelector("#sel");
+  if (old) old.remove();
+  const el = selectedId && findEl(selectedId);
+  if (!el || !visible(el)) return;
+  const g = el$("g", { id: "sel" }, svg);
+  const s = 1 / (PX_PER_MM * zoom); // 1px を mm で
+  el$("rect", { x: el.x, y: el.y, width: el.w, height: el.h, fill: "none", stroke: "#2563eb", "stroke-width": 1.5 * s, "pointer-events": "none" }, g);
+  const hs = 8 * s;
+  for (const [dir, hx, hy] of handlePoints(el)) {
+    el$("rect", { x: hx - hs / 2, y: hy - hs / 2, width: hs, height: hs, fill: "#fff", stroke: "#2563eb",
+                  "stroke-width": 1.2 * s, "data-handle": dir, style: `cursor:${dir}-resize` }, g);
+  }
+}
+
+function handlePoints(el) {
+  const { x, y, w, h } = el;
+  return [["nw", x, y], ["n", x + w / 2, y], ["ne", x + w, y], ["e", x + w, y + h / 2],
+          ["se", x + w, y + h], ["s", x + w / 2, y + h], ["sw", x, y + h], ["w", x, y + h / 2]];
+}
+
+// ======================================================================= マウス操作
+let drag = null;
+function toMm(evt) {
+  const pt = svg.createSVGPoint();
+  pt.x = evt.clientX; pt.y = evt.clientY;
+  return pt.matrixTransform(svg.getScreenCTM().inverse());
+}
+const r1 = (v) => Math.round(v * 10) / 10;
+
+svg.addEventListener("pointerdown", (e) => {
+  const p = toMm(e);
+  const handle = e.target.getAttribute("data-handle");
+  if (handle) {
+    const el = findEl(selectedId);
+    drag = { mode: "resize", dir: handle, start: p, orig: { ...el }, el, pushed: false };
+  } else {
+    const id = +e.target.getAttribute("data-id");
+    if (id) {
+      selectedId = id;
+      const el = findEl(id);
+      drag = { mode: "move", start: p, orig: { ...el }, el, pushed: false };
+      renderProps(); drawSelection(); renderLayers();
+    } else {
+      selectedId = null;
+      renderProps(); drawSelection();
+    }
+  }
+  if (drag) svg.setPointerCapture(e.pointerId);
+});
+
+svg.addEventListener("pointermove", (e) => {
+  const p = toMm(e);
+  $("pos").textContent = `x ${p.x.toFixed(1)} mm, y ${p.y.toFixed(1)} mm`;
+  if (!drag) return;
+  const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+  if (!drag.pushed) {
+    if (Math.abs(dx) + Math.abs(dy) < 0.3) return;
+    pushUndo(); drag.pushed = true;
+    drag.el = findEl(drag.el._id);
+  }
+  const el = drag.el, o = drag.orig;
+  const snapOn = $("chkSnap").checked && !e.altKey;
+  const guides = [];
+  if (drag.mode === "move") {
+    let nx = o.x + dx, ny = o.y + dy;
+    if (snapOn) {
+      const sx = snapValue([nx, nx + o.w / 2, nx + o.w], targetsX(el)), sy = snapValue([ny, ny + o.h / 2, ny + o.h], targetsY(el));
+      if (sx) { nx += sx.delta; guides.push(["x", sx.target]); } else nx = Math.round(nx * 2) / 2;
+      if (sy) { ny += sy.delta; guides.push(["y", sy.target]); } else ny = Math.round(ny * 2) / 2;
+    }
+    el.x = r1(nx); el.y = r1(ny);
+  } else {
+    let { x, y, w, h } = o;
+    let left = x, top = y, rightE = x + w, bottomE = y + h;
+    const d = drag.dir;
+    if (d.includes("w")) left = x + dx;
+    if (d.includes("e")) rightE = x + w + dx;
+    if (d.includes("n")) top = y + dy;
+    if (d.includes("s")) bottomE = y + h + dy;
+    if (e.shiftKey && d.length === 2) { // 縦横比を保つ
+      const ratio = o.w / o.h;
+      const nw = rightE - left, nh = nw / ratio;
+      if (d.includes("n")) top = bottomE - nh; else bottomE = top + nh;
+    }
+    if (snapOn) {
+      const snapEdge = (val, axis) => {
+        const s = snapValue([val], axis === "x" ? targetsX(el) : targetsY(el));
+        if (s) { guides.push([axis, s.target]); return val + s.delta; }
+        return Math.round(val * 2) / 2;
+      };
+      if (d.includes("w")) left = snapEdge(left, "x");
+      if (d.includes("e")) rightE = snapEdge(rightE, "x");
+      if (d.includes("n") && !e.shiftKey) top = snapEdge(top, "y");
+      if (d.includes("s") && !e.shiftKey) bottomE = snapEdge(bottomE, "y");
+    }
+    if (rightE - left < 2) { if (d.includes("w")) left = rightE - 2; else rightE = left + 2; }
+    if (bottomE - top < 2) { if (d.includes("n")) top = bottomE - 2; else bottomE = top + 2; }
+    el.x = r1(left); el.y = r1(top); el.w = r1(rightE - left); el.h = r1(bottomE - top);
+  }
+  render();
+  drawGuides(guides);
+  renderProps(true);
+});
+
+svg.addEventListener("pointerup", () => {
+  if (drag && drag.pushed) { renderLayers(); renderChecks(); }
+  drag = null;
+  drawGuides([]);
+});
+
+svg.addEventListener("dblclick", () => {
+  const ta = document.querySelector("#props textarea");
+  if (ta) { ta.focus(); ta.select(); }
+});
+
+function targetsX(self) {
+  const [pw] = paperOf(pageKind), m = +tpl.margin || 0;
+  const t = [0, pw, pw / 2];
+  if (m) t.push(m, pw - m);
+  for (const e of elements()) if (e._id !== self._id && visible(e)) t.push(e.x, e.x + e.w, e.x + e.w / 2);
+  return t;
+}
+function targetsY(self) {
+  const [, ph] = paperOf(pageKind), m = +tpl.margin || 0;
+  const t = [0, ph, ph / 2];
+  if (m) t.push(m, ph - m);
+  for (const e of elements()) if (e._id !== self._id && visible(e)) t.push(e.y, e.y + e.h, e.y + e.h / 2);
+  return t;
+}
+function snapValue(values, targets) {
+  const th = 6 / (PX_PER_MM * zoom); // 画面上で 6px 以内なら吸い付く
+  let best = null;
+  for (const v of values) for (const t of targets) {
+    const d = t - v;
+    if (Math.abs(d) <= th && (!best || Math.abs(d) < Math.abs(best.delta))) best = { delta: d, target: t };
+  }
+  return best;
+}
+function drawGuides(list) {
+  const g = svg.querySelector("#guides");
+  if (!g) return;
+  g.innerHTML = "";
+  const [pw, ph] = paperOf(pageKind);
+  for (const [axis, v] of list) {
+    if (axis === "x") el$("line", { x1: v, y1: 0, x2: v, y2: ph, stroke: "#ec4899", "stroke-width": 0.25 }, g);
+    else el$("line", { x1: 0, y1: v, x2: pw, y2: v, stroke: "#ec4899", "stroke-width": 0.25 }, g);
+  }
+}
+
+// ======================================================================= キー操作
+document.addEventListener("keydown", (e) => {
+  const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === "z" && !typing) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if (mod && e.key.toLowerCase() === "y" && !typing) { e.preventDefault(); redo(); return; }
+  if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); saveZip(); return; }
+  if (typing) return;
+  const el = selectedId && findEl(selectedId);
+  if (!el) return;
+  if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); deleteSelected(); }
+  else if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); duplicateSelected(); }
+  else if (e.key.startsWith("Arrow")) {
+    e.preventDefault();
+    if (!e.repeat || !nudging) { pushUndo(); nudging = true; }
+    const step = e.shiftKey ? 10 : 1;
+    if (e.key === "ArrowLeft") el.x = r1(el.x - step);
+    if (e.key === "ArrowRight") el.x = r1(el.x + step);
+    if (e.key === "ArrowUp") el.y = r1(el.y - step);
+    if (e.key === "ArrowDown") el.y = r1(el.y + step);
+    render(); renderProps(true); renderChecks();
+  } else if (e.key === "Escape") { selectedId = null; drawSelection(); renderProps(); }
+});
+let nudging = false;
+document.addEventListener("keyup", (e) => { if (e.key.startsWith("Arrow")) nudging = false; });
+
+// ======================================================================= 部品の追加・削除
+function addElement(el, atStart = false) {
+  pushUndo();
+  el._id = nextId++;
+  if (atStart) elements().unshift(el); else elements().push(el);
+  selectedId = el._id;
+  refreshAll();
+}
+
+function placeCenter(w, h) {
+  const [pw, ph] = paperOf(pageKind);
+  const n = elements().length % 6;
+  return { x: r1(Math.max(0, (pw - w) / 2 + n * 4)), y: r1(Math.max(0, (ph - h) / 2 + n * 4)), w, h };
+}
+
+document.querySelectorAll("[data-add]").forEach((b) => b.addEventListener("click", () => {
+  const kind = b.dataset.add;
+  if (kind === "text") addElement({ type: "text", ...placeCenter(70, 12), text: "ここに文章を書きます", size: 12, color: "#000000", align: "left", valign: "top" });
+  else if (kind === "rect") addElement({ type: "rect", ...placeCenter(60, 35), fill: "#F4F8F6", stroke: "#B8CFC6", stroke_width: 0.3, radius: 2 });
+  else if (kind.startsWith("chart:")) {
+    if (pageKind === "no_data") { alert("データなしのページにはグラフを置けません。"); return; }
+    addElement({ type: "chart", chart: kind.slice(6), ...placeCenter(110, 70) });
+  } else if (kind === "image") pickImage((path, iw, ih) => {
+    const w = Math.min(60, iw / 4), h = w * ih / iw;
+    addElement({ type: "image", src: path, fit: "contain", ...placeCenter(r1(w), r1(h)) });
+  });
+  else if (kind === "background") pickImage((path) => {
+    const [pw, ph] = paperOf(pageKind);
+    addElement({ type: "image", src: path, fit: "cover", x: 0, y: 0, w: pw, h: ph }, true);
+  });
+}));
+
+let imageCallback = null;
+function pickImage(cb) { imageCallback = cb; $("fileImage").value = ""; $("fileImage").click(); }
+$("fileImage").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  if (f && imageCallback) { const r = await addImageAsset(f); imageCallback(r.path, r.w, r.h); }
+});
+
+async function addImageAsset(file, wantedPath) {
+  let name = (file.name || "image.png").replace(/[\\/:*?"<>|\s]+/g, "_");
+  let path = wantedPath || `images/${name}`;
+  if (!wantedPath) {
+    let i = 2;
+    while (assets.has(path) && !(await sameBlob(assets.get(path).blob, file))) {
+      path = `images/${name.replace(/(\.\w+)?$/, `_${i++}$1`)}`;
+    }
+  }
+  const url = URL.createObjectURL(file);
+  assets.set(path, { blob: file, url });
+  const img = await loadImage(url);
+  return { path, w: img.naturalWidth, h: img.naturalHeight };
+}
+async function sameBlob(a, b) {
+  if (a.size !== b.size) return false;
+  const [x, y] = await Promise.all([a.arrayBuffer(), b.arrayBuffer()]);
+  const u = new Uint8Array(x), v = new Uint8Array(y);
+  for (let i = 0; i < u.length; i++) if (u[i] !== v[i]) return false;
+  return true;
+}
+function loadImage(url) {
+  return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+}
+
+function deleteSelected() {
+  const list = elements(), i = list.findIndex((e) => e._id === selectedId);
+  if (i < 0) return;
+  pushUndo(); list.splice(i, 1); selectedId = null; refreshAll();
+}
+function duplicateSelected() {
+  const el = findEl(selectedId);
+  if (!el) return;
+  const copy = JSON.parse(JSON.stringify(el));
+  copy.x = r1(copy.x + 5); copy.y = r1(copy.y + 5);
+  delete copy._id;
+  addElement(copy);
+}
+function moveLayer(where) {
+  const list = elements(), i = list.findIndex((e) => e._id === selectedId);
+  if (i < 0) return;
+  pushUndo();
+  const [el] = list.splice(i, 1);
+  const j = where === "top" ? list.length : where === "bottom" ? 0 : where === "up" ? Math.min(list.length, i + 1) : Math.max(0, i - 1);
+  list.splice(j, 0, el);
+  refreshAll();
+}
+
+// 画像のドラッグ＆ドロップ
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => { if ([...e.dataTransfer.types].includes("Files")) { dragDepth++; document.body.classList.add("dragging"); } });
+window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dragging"); } });
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", async (e) => {
+  e.preventDefault(); dragDepth = 0; document.body.classList.remove("dragging");
+  const files = [...e.dataTransfer.files];
+  const zip = files.find((f) => f.name.toLowerCase().endsWith(".zip"));
+  if (zip) { openZipFile(zip); return; }
+  const p = e.target.closest && e.target.closest("#page") ? toMm(e) : null;
+  for (const f of files.filter((f) => /^image\/(png|jpeg)$/.test(f.type))) {
+    const r = await addImageAsset(f);
+    const w = Math.min(60, r.w / 4), h = w * r.h / r.w;
+    const pos = p ? { x: r1(p.x - w / 2), y: r1(p.y - h / 2), w: r1(w), h: r1(h) } : placeCenter(r1(w), r1(h));
+    addElement({ type: "image", src: r.path, fit: "contain", ...pos });
+  }
+});
+
+// ======================================================================= 右の欄 (選んだ部品)
+let editSnapshotTaken = false;
+let lastTextCaret = null; // 差し込みボタンを押す直前の文章の入力位置
+function beginEdit() { if (!editSnapshotTaken) { pushUndo(); editSnapshotTaken = true; } }
+function endEdit() { editSnapshotTaken = false; renderLayers(); renderChecks(); }
+
+function renderProps(positionOnly = false) {
+  const box = $("props");
+  const el = selectedId && findEl(selectedId);
+  if (positionOnly && el) {
+    for (const k of ["x", "y", "w", "h"]) { const inp = box.querySelector(`[data-k=${k}]`); if (inp && document.activeElement !== inp) inp.value = el[k]; }
+    return;
+  }
+  box.innerHTML = "";
+  if (!el) {
+    box.innerHTML = `<h2>部品の一覧 <span class="hint">(下ほど手前)</span></h2><ul class="layer-list" id="layerList"></ul>
+      <div class="hint" style="margin-top:8px">部品を選ぶと、ここで中身や位置を変えられます。</div>`;
+    renderLayers();
+    return;
+  }
+  const H = (html) => { const d = document.createElement("div"); d.innerHTML = html; while (d.firstChild) box.appendChild(d.firstChild); };
+  H(`<h2>選んだ部品: ${TYPE_LABEL[el.type]}</h2>
+     <div class="grid2">
+       <label>横</label><input type="number" step="0.5" data-k="x" value="${el.x}">
+       <label>縦</label><input type="number" step="0.5" data-k="y" value="${el.y}">
+       <label>幅</label><input type="number" step="0.5" min="1" data-k="w" value="${el.w}">
+       <label>高さ</label><input type="number" step="0.5" min="1" data-k="h" value="${el.h}">
+     </div>
+     <div class="hint" style="margin:-4px 0 8px">単位は mm。左上からの位置です。</div>`);
+
+  if (el.type === "text") {
+    H(`<textarea data-k="text">${escapeHtml(el.text || "")}</textarea>
+       <div class="hint">差し込み (押すと入ります)</div>
+       <div class="vars">${Object.entries(VARIABLES).filter(([k]) => pageKind === "report" || NO_DATA_VARS.includes(k))
+         .map(([k, v]) => `<button data-var="${k}" title="{${k}}">${v}</button>`).join("")}</div>
+       <div class="row"><label>大きさ</label><input type="number" step="0.5" min="4" max="200" data-k="size" value="${el.size ?? 10}"><span class="unit">pt</span>
+         <label style="min-width:0">色</label><input type="color" class="color" data-k="color" value="${el.color || "#000000"}"></div>
+       <div class="row"><label>横揃え</label>${seg("align", [["left", "左"], ["center", "中央"], ["right", "右"]], el.align || "left")}</div>
+       <div class="row"><label>縦揃え</label>${seg("valign", [["top", "上"], ["middle", "中央"], ["bottom", "下"]], el.valign || "top")}</div>
+       <div class="row"><label>行の間隔</label><input type="number" step="0.1" min="1" max="3" data-k="line_spacing" value="${el.line_spacing ?? 1.3}"><span class="unit">倍</span></div>`);
+  } else if (el.type === "rect") {
+    H(`<div class="row"><label>塗り</label><label style="min-width:0"><input type="checkbox" data-none="fill" ${el.fill ? "checked" : ""}> あり</label>
+         <input type="color" class="color" data-k="fill" value="${el.fill || "#ffffff"}"></div>
+       <div class="row"><label>線</label><label style="min-width:0"><input type="checkbox" data-none="stroke" ${el.stroke ? "checked" : ""}> あり</label>
+         <input type="color" class="color" data-k="stroke" value="${el.stroke || "#888888"}">
+         <input type="number" step="0.1" min="0.1" max="5" data-k="stroke_width" value="${el.stroke_width ?? 0.3}"><span class="unit">mm</span></div>
+       <div class="row"><label>角の丸み</label><input type="number" step="0.5" min="0" max="50" data-k="radius" value="${el.radius ?? 0}"><span class="unit">mm</span></div>`);
+  } else if (el.type === "image") {
+    H(`<div class="row hint" style="word-break:break-all">${escapeHtml(el.src)}</div>
+       <div class="row"><label>収め方</label>${seg("fit", [["contain", "全体を収める"], ["cover", "枠を埋める"], ["stretch", "引き伸ばす"]], el.fit || "contain")}</div>
+       <div class="btns"><button id="btnReplaceImg">画像を差し替え…</button><button id="btnImgRatio">画像の縦横比に合わせる</button><button id="btnFullPage">紙全体に広げる</button></div>`);
+  } else if (el.type === "chart") {
+    H(`<div class="row"><label>グラフ</label><select data-k="chart">${Object.entries(CHARTS).map(([k, v]) => `<option value="${k}" ${k === el.chart ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+       <div class="row"><label>文字</label><input type="number" step="0.1" min="0.3" max="3" data-k="font_scale" value="${el.font_scale ?? 1}"><span class="unit">倍</span></div>
+       <div class="hint">グラフはここでは見本です。PDF では本人のデータで描かれます。グラフの中の文字は、枠を小さくするほど小さくなります。</div>`);
+  }
+
+  if (pageKind === "report") {
+    const when = el.when || [];
+    H(`<h2>表示する条件</h2><div class="cond">${Object.entries(FLAGS).map(([k, v]) => {
+      const st = when.includes(k) ? "yes" : when.includes("!" + k) ? "no" : "";
+      return `<span>${v}</span><select data-flag="${k}"><option value="">関係なし</option>
+        <option value="yes" ${st === "yes" ? "selected" : ""}>のときだけ</option><option value="no" ${st === "no" ? "selected" : ""}>でないとき</option></select>`;
+    }).join("")}</div><div class="hint" style="margin-top:4px">すべての条件を満たすときに表示します。</div>`);
+  }
+
+  H(`<h2>重なり・操作</h2>
+     <div class="btns"><button data-layer="top">最前面</button><button data-layer="up">前へ</button><button data-layer="down">後ろへ</button><button data-layer="bottom">最背面</button></div>
+     <div class="btns"><button id="btnDup">複製</button><button id="btnDel" style="color:#c00">削除</button></div>`);
+
+  // 入力のつなぎこみ
+  box.querySelectorAll("[data-k]").forEach((inp) => {
+    inp.addEventListener("focus", () => { editSnapshotTaken = false; });
+    inp.addEventListener("input", () => {
+      beginEdit();
+      const cur = findEl(selectedId), k = inp.dataset.k;
+      if (inp.type === "number") { if (inp.value === "") return; cur[k] = +inp.value; }
+      else cur[k] = inp.value;
+      if (k === "fill" || k === "stroke") { const chk = box.querySelector(`[data-none=${k}]`); if (chk) chk.checked = true; }
+      render();
+    });
+    inp.addEventListener("change", endEdit);
+  });
+  const ta0 = box.querySelector("textarea");
+  if (ta0) ta0.addEventListener("blur", () => { lastTextCaret = { id: selectedId, start: ta0.selectionStart, end: ta0.selectionEnd }; });
+  box.querySelectorAll("[data-none]").forEach((chk) => chk.addEventListener("change", () => {
+    pushUndo();
+    const cur = findEl(selectedId), k = chk.dataset.none;
+    if (chk.checked) cur[k] = box.querySelector(`[data-k=${k}]`).value; else delete cur[k];
+    render(); endEdit();
+  }));
+  box.querySelectorAll("[data-seg]").forEach((b) => b.addEventListener("click", () => {
+    pushUndo();
+    findEl(selectedId)[b.dataset.seg] = b.dataset.val;
+    refreshAll();
+  }));
+  box.querySelectorAll("[data-var]").forEach((b) => b.addEventListener("click", () => {
+    const ta = box.querySelector("textarea");
+    const ins = `{${b.dataset.var}}`;
+    const focused = lastTextCaret && lastTextCaret.id === selectedId;
+    const s = focused ? lastTextCaret.start : ta.value.length, e2 = focused ? lastTextCaret.end : s;
+    pushUndo();
+    ta.value = ta.value.slice(0, s) + ins + ta.value.slice(e2);
+    findEl(selectedId).text = ta.value;
+    ta.focus(); ta.selectionStart = ta.selectionEnd = s + ins.length;
+    render(); endEdit();
+  }));
+  box.querySelectorAll("[data-flag]").forEach((sel) => sel.addEventListener("change", () => {
+    pushUndo();
+    const cur = findEl(selectedId), k = sel.dataset.flag;
+    const when = (cur.when || []).filter((c) => c.replace(/^!/, "") !== k);
+    if (sel.value === "yes") when.push(k); else if (sel.value === "no") when.push("!" + k);
+    if (when.length) cur.when = when; else delete cur.when;
+    if (!visible(cur)) setStatus("この部品は、今の「表示する場合」では表示されません。右上で場合を切り替えると見えます。");
+    refreshAll();
+  }));
+  box.querySelectorAll("[data-layer]").forEach((b) => b.addEventListener("click", () => moveLayer(b.dataset.layer)));
+  const on = (id, fn) => { const n = box.querySelector("#" + id); if (n) n.addEventListener("click", fn); };
+  on("btnDup", duplicateSelected);
+  on("btnDel", deleteSelected);
+  on("btnReplaceImg", () => pickImage((path) => { pushUndo(); findEl(selectedId).src = path; refreshAll(); }));
+  on("btnImgRatio", async () => {
+    const cur = findEl(selectedId), a = assets.get(cur.src);
+    if (!a) return;
+    const img = await loadImage(a.url);
+    pushUndo(); cur.h = r1(cur.w * img.naturalHeight / img.naturalWidth); refreshAll();
+  });
+  on("btnFullPage", () => {
+    const cur = findEl(selectedId), [pw, ph] = paperOf(pageKind);
+    pushUndo(); Object.assign(cur, { x: 0, y: 0, w: pw, h: ph }); refreshAll();
+  });
+}
+
+function seg(key, options, value) {
+  return `<span class="btns" style="margin:0">${options.map(([v, l]) =>
+    `<button data-seg="${key}" data-val="${v}" style="${v === value ? "background:var(--accent);color:#fff;border-color:var(--accent)" : ""}">${l}</button>`).join("")}</span>`;
+}
+function escapeHtml(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+function renderLayers() {
+  const ul = $("layerList");
+  if (!ul) return;
+  ul.innerHTML = "";
+  for (const el of elements()) {
+    const li = document.createElement("li");
+    if (!visible(el)) li.className = "hidden-case";
+    const desc = el.type === "text" ? (el.text || "").split("\n")[0] : el.type === "chart" ? CHARTS[el.chart]
+      : el.type === "image" ? el.src : `${el.w}×${el.h}mm`;
+    const cond = el.when && el.when.length ? " 🔀" : "";
+    li.innerHTML = `<span class="kind">${TYPE_LABEL[el.type]}</span><span>${escapeHtml(String(desc).slice(0, 24))}${cond}</span>`;
+    li.addEventListener("click", () => {
+      if (!visible(el)) { caseId = "all"; $("caseSel").value = "all"; }
+      selectedId = el._id; refreshAll();
+    });
+    ul.appendChild(li);
+  }
+  if (!elements().length) ul.innerHTML = `<li class="hint">まだ部品がありません。左の「部品を置く」から置いてください。</li>`;
+}
+
+// ======================================================================= 確認 (アプリと同じ点検)
+function problems() {
+  const out = [];
+  for (const kind of ["report", "no_data"]) {
+    const [pw, ph] = paperOf(kind), m = +tpl.margin || 0;
+    const pageName = kind === "report" ? "レポート" : "データなし";
+    tpl.pages[kind].elements.forEach((el, i) => {
+      const label = `${pageName}: ${TYPE_LABEL[el.type]} ${i + 1}`;
+      if (el.type === "image" && !assets.has(el.src)) out.push({ level: "error", msg: `${label} の画像 ${el.src} がありません` });
+      if (el.type === "chart" && kind === "no_data") out.push({ level: "error", msg: `${label}: データなしのページにはグラフを置けません` });
+      if (el.type === "text") for (const [, v] of (el.text || "").matchAll(/\{(\w+)\}/g))
+        if (!(v in VARIABLES)) out.push({ level: "error", msg: `${label}: 差し込み {${v}} は使えません` });
+      const full = el.x <= 0 && el.y <= 0 && el.x + el.w >= pw && el.y + el.h >= ph;
+      if (!full && (el.x < m || el.y < m || el.x + el.w > pw - m || el.y + el.h > ph - m))
+        out.push({ level: "warn", msg: `${label} が印刷の余白にかかっています` });
+    });
+  }
+  return out;
+}
+function renderChecks() {
+  const list = problems();
+  $("checks").innerHTML = list.length
+    ? list.map((p) => `<div class="warn">${p.level === "error" ? "✖" : "⚠"} ${escapeHtml(p.msg)}</div>`).join("")
+    : `<div class="ok">✔ 問題は見つかりません</div>`;
+}
+
+// ======================================================================= 左の欄 (テンプレート・用紙)
+function renderSettings() {
+  $("tplName").value = tpl.name || "";
+  $("margin").value = tpl.margin ?? 5;
+  $("tabReport").classList.toggle("on", pageKind === "report");
+  $("tabNoData").classList.toggle("on", pageKind === "no_data");
+  $("pageHint").textContent = pageKind === "report"
+    ? "通常のレポートです。"
+    : "装着時間 400 分以上の日が1日も無い人に出すページです。グラフは置けません。";
+  const own = pageKind === "no_data" ? tpl.pages.no_data.paper : tpl.paper;
+  $("paperSame").hidden = pageKind !== "no_data";
+  $("chkSamePaper").checked = pageKind === "no_data" && !own;
+  $("paperBox").style.display = pageKind === "no_data" && !own ? "none" : "";
+  const p = own || tpl.paper;
+  const custom = !!(p.width && p.height);
+  $("paperSize").value = custom ? "custom" : (p.size || "A4");
+  $("paperOrient").value = p.orientation || "portrait";
+  $("orientRow").hidden = custom;
+  $("customRow").hidden = !custom;
+  const [w, h] = paperOf(pageKind);
+  $("paperW").value = w; $("paperH").value = h;
+  $("fontName").textContent = fontAsset ? fontAsset.path.replace(/^fonts\//, "") : "アプリ標準 (丸ゴシック)";
+  $("caseBox").style.opacity = pageKind === "report" ? 1 : 0.4;
+  $("caseSel").disabled = pageKind !== "report";
+  const c = currentCase();
+  const hidden = elements().filter((e) => !visible(e)).length;
+  $("caseHint").textContent = pageKind !== "report" ? "データなしのページは1種類です。"
+    : (c.flags ? `見本: ${{ ...BASE_VARS, ...c.vars }.name} さん (${{ ...BASE_VARS, ...c.vars }.age}歳)。` : "表示する条件を付けた部品も、すべて重ねて表示しています。")
+      + (hidden ? ` この場合に表示されない部品: ${hidden} 個` : "");
+}
+
+function currentPaperObj() {
+  if (pageKind === "no_data") return tpl.pages.no_data.paper;
+  return tpl.paper;
+}
+function setPaper(p) {
+  pushUndo();
+  if (pageKind === "no_data") tpl.pages.no_data.paper = p; else tpl.paper = p;
+  refreshAll(); zoomFit();
+}
+$("paperSize").addEventListener("change", () => {
+  const v = $("paperSize").value, [w, h] = paperOf(pageKind);
+  if (v === "custom") setPaper({ width: r1(w), height: r1(h) });
+  else setPaper({ size: v, orientation: (currentPaperObj() || tpl.paper).orientation || (w > h ? "landscape" : "portrait") });
+});
+$("paperOrient").addEventListener("change", () => setPaper({ ...(currentPaperObj() || tpl.paper), orientation: $("paperOrient").value }));
+for (const id of ["paperW", "paperH"]) $(id).addEventListener("change", () => setPaper({ width: +$("paperW").value, height: +$("paperH").value }));
+$("chkSamePaper").addEventListener("change", () => {
+  pushUndo();
+  if ($("chkSamePaper").checked) delete tpl.pages.no_data.paper;
+  else tpl.pages.no_data.paper = { ...tpl.paper };
+  refreshAll(); zoomFit();
+});
+$("margin").addEventListener("change", () => { pushUndo(); tpl.margin = +$("margin").value || 0; refreshAll(); });
+$("tplName").addEventListener("change", () => { pushUndo(); tpl.name = $("tplName").value; });
+$("tplId").addEventListener("change", () => { $("tplId").value = safeId($("tplId").value); });
+$("tabReport").addEventListener("click", () => switchPage("report"));
+$("tabNoData").addEventListener("click", () => switchPage("no_data"));
+function switchPage(kind) { pageKind = kind; selectedId = null; refreshAll(); zoomFit(); }
+
+$("caseSel").innerHTML = CASES.map((c) => `<option value="${c.id}">${c.label}</option>`).join("");
+$("caseSel").addEventListener("change", () => { caseId = $("caseSel").value; if (selectedId && !visible(findEl(selectedId))) selectedId = null; refreshAll(); });
+for (const id of ["chkGrid", "chkBoxes"]) $(id).addEventListener("change", render);
+
+$("btnFont").addEventListener("click", () => { $("fileFont").value = ""; $("fileFont").click(); });
+$("fileFont").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  await setFont(f, `fonts/${f.name.replace(/[\\/:*?"<>|\s]+/g, "_")}`);
+  pushUndo(); tpl.font = fontAsset.path; refreshAll();
+});
+$("btnFontReset").addEventListener("click", () => { pushUndo(); fontAsset = null; delete tpl.font; refreshAll(); });
+let fontSeq = 0;
+async function setFont(blob, path) {
+  const family = `TplFont${++fontSeq}`;
+  const face = new FontFace(family, await blob.arrayBuffer());
+  await face.load();
+  document.fonts.add(face);
+  fontAsset = { path, blob, family };
+}
+
+// ======================================================================= 拡大・縮小
+function zoomFit() {
+  const main = $("main"), [pw, ph] = paperOf(pageKind);
+  zoom = Math.max(0.2, Math.min((main.clientWidth - 60) / (pw * PX_PER_MM), (main.clientHeight - 60) / (ph * PX_PER_MM)));
+  render();
+}
+$("btnZoomIn").addEventListener("click", () => { zoom = Math.min(6, zoom * 1.25); render(); });
+$("btnZoomOut").addEventListener("click", () => { zoom = Math.max(0.2, zoom / 1.25); render(); });
+$("btnZoomFit").addEventListener("click", zoomFit);
+$("main").addEventListener("wheel", (e) => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  e.preventDefault();
+  zoom = Math.max(0.2, Math.min(6, zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1))); render();
+}, { passive: false });
+window.addEventListener("resize", () => {});
+
+// ======================================================================= 保存 (zip)
+function safeId(s) { return (s || "").trim().replace(/[^\w\-]+/g, "-").replace(/^-+|-+$/g, "") || "my-template"; }
+
+function cleanTemplate() {
+  const t = JSON.parse(JSON.stringify(tpl));
+  const order = ["type", "chart", "x", "y", "w", "h"];
+  for (const k of ["report", "no_data"]) {
+    t.pages[k].elements = t.pages[k].elements.map((el) => {
+      delete el._id;
+      const o = {};
+      for (const key of order) if (key in el) o[key] = typeof el[key] === "number" ? r1(el[key]) : el[key];
+      for (const [key, v] of Object.entries(el)) if (!(key in o)) o[key] = v;
+      return o;
+    });
+  }
+  if (!fontAsset) delete t.font;
+  return t;
+}
+
+async function saveZip() {
+  const errs = problems().filter((p) => p.level === "error");
+  if (errs.length && !confirm("次の誤りがあります。このまま保存しますか？\n\n" + errs.map((p) => "・" + p.msg).join("\n"))) return;
+  const id = safeId($("tplId").value);
+  $("tplId").value = id;
+  const t = cleanTemplate();
+  const used = new Set();
+  for (const k of ["report", "no_data"]) for (const el of t.pages[k].elements) if (el.type === "image") used.add(el.src);
+  const files = [{ name: `${id}/template.json`, data: new TextEncoder().encode(JSON.stringify(t, null, 2) + "\n") }];
+  for (const path of used) {
+    const a = assets.get(path);
+    if (a) files.push({ name: `${id}/${path}`, data: new Uint8Array(await a.blob.arrayBuffer()) });
+  }
+  if (fontAsset) files.push({ name: `${id}/${fontAsset.path}`, data: new Uint8Array(await fontAsset.blob.arrayBuffer()) });
+  const blob = makeZip(files);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${id}.zip`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  dirty = false;
+  setStatus(`${id}.zip を保存しました。アプリと同じフォルダの templates に入れてください。`);
+}
+
+const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(d) { let c = 0xFFFFFFFF; for (let i = 0; i < d.length; i++) c = CRC_TABLE[(c ^ d[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+
+function makeZip(files) { // 無圧縮の zip (ファイル名は UTF-8)
+  const parts = [], central = [];
+  let offset = 0;
+  const now = new Date();
+  const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  for (const f of files) {
+    const name = new TextEncoder().encode(f.name), crc = crc32(f.data), size = f.data.length;
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+    lh.setUint16(10, dosTime, true); lh.setUint16(12, dosDate, true); lh.setUint32(14, crc, true);
+    lh.setUint32(18, size, true); lh.setUint32(22, size, true); lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+    parts.push(lh.buffer, name, f.data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true);
+    ch.setUint16(10, 0, true); ch.setUint16(12, dosTime, true); ch.setUint16(14, dosDate, true); ch.setUint32(16, crc, true);
+    ch.setUint32(20, size, true); ch.setUint32(24, size, true); ch.setUint16(28, name.length, true);
+    ch.setUint32(42, offset, true);
+    central.push(ch.buffer, name);
+    offset += 30 + name.length + size;
+  }
+  const cdSize = central.reduce((s, p) => s + (p.byteLength ?? p.length), 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end.buffer], { type: "application/zip" });
+}
+
+// ======================================================================= 開く
+async function readZip(file) { // → Map(name → Blob)
+  const buf = new Uint8Array(await file.arrayBuffer()), dv = new DataView(buf.buffer);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error("zip ファイルとして読めません");
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const out = new Map();
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error("zip の目次が壊れています");
+    const flags = dv.getUint16(p + 8, true), method = dv.getUint16(p + 10, true);
+    const csize = dv.getUint32(p + 20, true), nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
+    const lho = dv.getUint32(p + 42, true);
+    const nameBytes = buf.subarray(p + 46, p + 46 + nlen);
+    const name = (flags & 0x800) ? new TextDecoder().decode(nameBytes) : decodeLegacy(nameBytes);
+    p += 46 + nlen + xlen + clen;
+    if (name.endsWith("/") || name.startsWith("__MACOSX/") || /(^|\/)\._/.test(name)) continue;
+    const start = lho + 30 + dv.getUint16(lho + 26, true) + dv.getUint16(lho + 28, true);
+    const data = buf.subarray(start, start + csize);
+    if (method === 0) out.set(name, new Blob([data]));
+    else if (method === 8) out.set(name, await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).blob());
+    else throw new Error(`この zip の圧縮方式 (${method}) には対応していません`);
+  }
+  return out;
+}
+function decodeLegacy(bytes) { // Windows の日本語ファイル名 (Shift_JIS) の zip
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return new TextDecoder("shift_jis").decode(bytes); }
+}
+
+async function loadFromFiles(map, sourceName) { // map: パス → Blob
+  const tplPath = [...map.keys()].filter((k) => k.endsWith("template.json")).sort((a, b) => a.length - b.length)[0];
+  if (!tplPath) throw new Error("template.json が見つかりません");
+  const root = tplPath.slice(0, -"template.json".length);
+  let spec;
+  try { spec = JSON.parse(await map.get(tplPath).text()); }
+  catch (e) { throw new Error("template.json が読めません: " + e.message); }
+  if (!spec.pages || !spec.pages.report || !spec.pages.no_data) throw new Error("template.json に pages の report と no_data がありません");
+  spec.pages.report.elements ||= []; spec.pages.no_data.elements ||= [];
+  spec.paper ||= { size: "A4", orientation: "landscape" };
+  for (const a of assets.values()) URL.revokeObjectURL(a.url);
+  assets = new Map();
+  fontAsset = null;
+  for (const [k, blob] of map) {
+    if (!k.startsWith(root)) continue;
+    const rel = k.slice(root.length);
+    if (/\.(png|jpe?g)$/i.test(rel)) assets.set(rel, { blob, url: URL.createObjectURL(blob) });
+  }
+  if (spec.font && map.has(root + spec.font)) await setFont(map.get(root + spec.font), spec.font);
+  tpl = assignIds(spec);
+  undoStack = []; redoStack = []; dirty = false;
+  selectedId = null; pageKind = "report"; caseId = "all"; $("caseSel").value = "all";
+  $("tplId").value = safeId(root.replace(/\/$/, "").split("/").pop() || sourceName.replace(/\.zip$/i, ""));
+  refreshAll(); zoomFit();
+  setStatus(`「${tpl.name || $("tplId").value}」を開きました。`);
+}
+
+async function openZipFile(f) {
+  if (dirty && !confirm("保存していない変更は失われます。開きますか？")) return;
+  try { await loadFromFiles(await readZip(f), f.name); } catch (e) { alert(e.message); }
+}
+
+$("btnOpen").addEventListener("click", () => { $("fileZip").value = ""; $("fileZip").click(); });
+$("fileZip").addEventListener("change", (e) => { if (e.target.files[0]) openZipFile(e.target.files[0]); });
+$("btnOpenDir").addEventListener("click", () => { $("fileDir").value = ""; $("fileDir").click(); });
+$("fileDir").addEventListener("change", async (e) => {
+  if (!e.target.files.length) return;
+  if (dirty && !confirm("保存していない変更は失われます。開きますか？")) return;
+  const map = new Map();
+  for (const f of e.target.files) map.set(f.webkitRelativePath || f.name, f);
+  try { await loadFromFiles(map, ""); } catch (err) { alert(err.message); }
+});
+$("btnSample").addEventListener("click", async () => {
+  if (dirty && !confirm("保存していない変更は失われます。見本を開きますか？")) return;
+  try {
+    const res = await fetch("sample/template.json");
+    if (!res.ok) throw new Error();
+    await loadFromFiles(new Map([["sample/template.json", await res.blob()]]), "sample");
+  } catch { alert("見本を読み込めませんでした (ファイルを直接開いている場合は、公開ページから使ってください)。"); }
+});
+$("btnNew").addEventListener("click", () => {
+  if (dirty && !confirm("保存していない変更は失われます。新しく作りますか？")) return;
+  tpl = newTemplate(); assets = new Map(); fontAsset = null;
+  undoStack = []; redoStack = []; dirty = false; selectedId = null; pageKind = "report";
+  $("tplId").value = "my-template";
+  refreshAll(); zoomFit();
+});
+$("btnSave").addEventListener("click", saveZip);
+$("btnUndo").addEventListener("click", undo);
+$("btnRedo").addEventListener("click", redo);
+$("btnHelp").addEventListener("click", () => $("helpDlg").showModal());
+window.addEventListener("beforeunload", (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
+
+// ======================================================================= まとめて更新
+function setStatus(s) { $("status").textContent = s; }
+function refreshAll() {
+  render(); renderSettings(); renderProps(); renderChecks(); updateUndoButtons();
+}
+
+(async function init() {
+  tpl = newTemplate();
+  $("tplId").value = "my-template";
+  try { await document.fonts.load(`20px "ReportFont"`, "あ"); } catch {}
+  refreshAll(); zoomFit();
+  setStatus(document.fonts.check(`20px "ReportFont"`, "あ")
+    ? "左の「部品を置く」から始めるか、「見本を開く」で見本を開いてください。"
+    : "注意: 標準のフォントを読み込めませんでした。画面の文字の幅が PDF と少し違うことがあります。");
+})();
+</script>
+</body>
+</html>

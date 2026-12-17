@@ -88,3 +88,22 @@ def test_wrap_text():
     font = _register_font(str(paths.default_font()))
     lines = wrap_text("あいうえおかきくけこ\n次の行", font, 10, 35)
     assert lines[-1] == "次の行" and all(len(l) <= 4 for l in lines[:-1]) and "".join(lines[:-1]) == "あいうえおかきくけこ"
+
+
+def test_zip_from_editor_is_unpacked(tmp_path):
+    import zipfile
+    d = tmp_path / "templates"
+    d.mkdir()
+    with zipfile.ZipFile(d / "city-a.zip", "w") as zf:
+        zf.write(SAMPLE / "template.json", "city-a/template.json")
+        zf.writestr("../evil.txt", "x")
+    found, errors = list_templates([d])
+    assert errors == [] and [t.id for t in found] == ["city-a"]
+    assert not (tmp_path / "evil.txt").exists()
+    found, errors = list_templates([d])  # 2回目は展開し直さない
+    assert [t.id for t in found] == ["city-a"]
+
+
+def test_editor_sample_matches_app_sample():
+    docs = Path(__file__).resolve().parent.parent / "docs" / "sample" / "template.json"
+    assert docs.read_bytes() == (SAMPLE / "template.json").read_bytes()

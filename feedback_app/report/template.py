@@ -29,6 +29,8 @@ from __future__ import annotations
 import io
 import json
 import re
+import shutil
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -129,6 +131,7 @@ def list_templates(dirs) -> tuple[list[Template], list[str]]:
         d = Path(d)
         if not d.is_dir():
             continue
+        errors += unpack_zips(d)
         for folder in sorted(p for p in d.iterdir() if (p / TEMPLATE_FILE).exists()):
             if folder.name in seen:
                 continue
@@ -138,6 +141,42 @@ def list_templates(dirs) -> tuple[list[Template], list[str]]:
             except TemplateError as e:
                 errors.append(str(e))
     return found, errors
+
+
+def unpack_zips(d: Path) -> list[str]:
+    """編集ツールで保存した zip (d/xxx.zip) を d/xxx/ に展開する。zip の方が新しければ展開し直す。"""
+    errors = []
+    for z in sorted(d.glob("*.zip")):
+        dest = d / z.stem
+        stamp = dest / ".from_zip"
+        if dest.exists() and not stamp.exists():
+            errors.append(f"{z.name}: 同じ名前のフォルダ {dest.name} があるので展開しません (どちらかの名前を変えてください)")
+            continue
+        if stamp.exists() and stamp.stat().st_mtime >= z.stat().st_mtime:
+            continue
+        try:
+            with zipfile.ZipFile(z) as zf:
+                names = [n for n in zf.namelist() if not n.endswith("/") and not n.startswith("__MACOSX/")]
+                tpl_files = sorted((n for n in names if n.split("/")[-1] == TEMPLATE_FILE), key=len)
+                if not tpl_files:
+                    errors.append(f"{z.name}: {TEMPLATE_FILE} が入っていません")
+                    continue
+                root = tpl_files[0][: -len(TEMPLATE_FILE)]
+                if dest.exists():
+                    shutil.rmtree(dest)
+                dest.mkdir()
+                for n in names:
+                    if not n.startswith(root):
+                        continue
+                    target = (dest / n[len(root):]).resolve()
+                    if dest.resolve() not in target.parents:  # zip の外へ書き出すような名前は無視する
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(zf.read(n))
+                stamp.write_text(z.name, encoding="utf-8")
+        except (zipfile.BadZipFile, OSError) as e:
+            errors.append(f"{z.name}: 展開できません ({e})")
+    return errors
 
 
 def validate(spec: dict, folder: Path) -> list[str]:
