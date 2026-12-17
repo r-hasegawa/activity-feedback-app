@@ -13,6 +13,7 @@ matplotlib.use("Agg")  # 画面に出さずに画像として描く
 import matplotlib.font_manager as fm  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
+from matplotlib.ticker import MaxNLocator  # noqa: E402
 
 from .feedback_data import FeedbackData  # noqa: E402
 
@@ -94,8 +95,20 @@ def _color_ticks(ax, labels, sat, sun):
 
 # ---------------------------------------------------------------- 4種類
 
+LINE_Z = 3   # 推奨値の点線は棒 (zorder 1) より手前に描く
+
+
+def _readable_ticks(ax):
+    """縦軸の目盛りを読める数だけ付ける。
+
+    枠が低いと matplotlib の自動の目盛りは 0 と 20 だけのように少なくなりすぎる。
+    単位はグラフには描かず、テンプレートの文字で置く (テンプレートごとに書き方が違うため)。
+    """
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=3, steps=[1, 2, 5, 10], min_n_ticks=3))
+
+
 def _vs_target(ax, fs, values, target, categories, unit_text, small_ratio, yticks):
-    ax.axhline(y=100, color="black", linestyle="--", zorder=1)
+    ax.axhline(y=100, color="black", linestyle="--", zorder=LINE_Z)
     percents = [v / target * 100 for v in values]
     bars = ax.bar(categories, percents, color="lightpink")
     bars[1].set_color("lightgray")
@@ -142,6 +155,7 @@ def _daily_ex(ax, data, fs):
     for i in gray:
         life[i].set_color("gray")
         walk[i].set_color("lightgray")
+    _readable_ticks(ax)
     _color_ticks(ax, labels, sat, sun)
 
 
@@ -151,7 +165,8 @@ def _daily_mvpa(ax, data, fs):
     x = np.arange(len(labels))
     mpa = ax.bar(x, week["MPA(秒)"] / 60, align="center", color="#ff99cc")
     vpa = ax.bar(x, week["VPA(秒)"] / 60, align="center", color="red", bottom=week["MPA(秒)"] / 60)
-    ax.axhline(y=22, color="black", linestyle="--")
+    ax.axhline(y=22, color="black", linestyle="--", zorder=LINE_Z)
+    _readable_ticks(ax)
     for i in gray:
         vpa[i].set_color("gray")
         mpa[i].set_color("lightgray")
