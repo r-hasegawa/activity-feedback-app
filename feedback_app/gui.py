@@ -591,8 +591,39 @@ class App:
         self.log_text.configure(state="disabled")
 
 
+def _single_instance():
+    """同じフォルダのアプリが2つ同時に動かないようにする (トレイの取り合いになるため)。
+
+    ロックは開いたファイルに付く。アプリが終われば (落ちても) OS が外す。戻り値は終了まで持っておく。
+    """
+    path = paths.output_dir() / "logs" / ".running.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a+")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
 def main():
     log_path = setup_logging()
+    lock = _single_instance()
+    if lock is None:
+        logging.info("すでに起動しているので終了")
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showinfo("活動量計 フィードバック作成",
+                            "このアプリはすでに起動しています。\n開いているウィンドウを使ってください。")
+        root.destroy()
+        return
     logging.info("start (log: %s)", log_path)
     device.prepare()
     root = tk.Tk()

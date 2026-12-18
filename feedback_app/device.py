@@ -198,10 +198,22 @@ class Tray:
             finally:
                 self.dev = None
 
+    def _discard_late_replies(self) -> None:
+        """前の命令への返事が遅れて届いて残っていたら捨てる (次の命令の返事と取り違えないように)。"""
+        for _ in range(8):
+            try:
+                data = bytes(self.dev.read(REPORT_SIZE + 1, 0))
+            except Exception:
+                return
+            if not data:
+                return
+            self.recent.append(f"late: {_hex(data[:16])}")
+
     def transceive(self, command: bytes, retry: int = RETRY) -> bytes:
         """命令を送り、応答フレーム (先頭が長さ) を返す。"""
         last_error = "応答がありません"
         for attempt in range(retry):
+            self._discard_late_replies()
             report = bytes([self.report_id]) + command + bytes(REPORT_SIZE - len(command))
             self.recent.append(f"send: {_hex(command)}")
             if self.dev.write(report) < 0:

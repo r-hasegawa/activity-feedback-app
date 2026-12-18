@@ -155,3 +155,85 @@ def test_windows_tray_paths_reads_device_list():
     assert isinstance(paths, list) and all(isinstance(p, bytes) for p in paths)
     by_hidapi = sorted({d["path"] for d in hid.enumerate(device.VENDOR_ID, device.PRODUCT_ID)})
     assert [p.lower() for p in paths] == [p.lower() for p in by_hidapi]
+
+
+def test_watcher_survives_no_reply_to_end(fake):
+    """抽出済みの活動量計が終了の命令に答えなくても、見張りは落ちず「取り外して」のまま。"""
+    class Handler:
+        def should_extract(self, serial, tray_no):
+            return False, "抽出済みです。取り外してください"
+
+        def extracted(self, raw, tray_no):
+            return ""
+
+        def failed(self, serial, tray_no, message):
+            pass
+
+    class SilentEnd(FakeTray):
+        def transceive(self, command, retry=5):
+            if command == device.CMD_END:
+                raise device.DeviceError("活動量計から応答がありません")
+            return super().transceive(command, retry)
+
+    FakeTray.slots[b"A"] = FakeMeter("24040001")
+    states = []
+    w = tray_watch.TrayWatcher(1, b"A", Handler(), lambda no, st, msg, pr: states.append(st))
+    tray_cls = device.Tray
+    device.Tray = SilentEnd
+    try:
+        w.start()
+        time.sleep(0.6)
+        assert w.is_alive() and "gone" not in states and states[-1] == "remove"
+    finally:
+        w.stop()
+        w.join(5)
+        device.Tray = tray_cls
+
+
+def test_late_reply_is_discarded_before_next_command():
+    """前の命令への返事が遅れて残っていても、次の命令の返事と取り違えない。"""
+    def reply(cmd_byte, status=0):
+        body = bytes([8, 0x80 | cmd_byte, 0, 0, 0, 0, status])
+        x = 0
+        for b in body:
+            x ^= b
+        return bytes([1]) + body + bytes([x]) + bytes(55)
+
+    class Dev:
+        def __init__(self):
+            self.queue = [reply(0x0F, 0x64)]       # 遅れて届いた終了の命令への返事
+            self.sent = []
+
+        def write(self, data):
+            self.sent.append(bytes(data))
+            self.queue.append(reply(data[2]))
+            return len(data)
+
+        def read(self, size, timeout):
+            return list(self.queue.pop(0)) if self.queue else []
+
+    tray = device.Tray.__new__(device.Tray)
+    tray.dev, tray.report_id, tray.last_status = Dev(), 1, None
+    tray.recent = __import__("collections").deque(maxlen=20)
+    frame = tray.transceive(device.CMD_SETUP, retry=1)
+    assert frame[1] == 0x80 and any(r.startswith("late:") for r in tray.recent)
+
+
+def test_second_app_instance_is_refused(monkeypatch, tmp_path):
+    from feedback_app import gui
+    monkeypatch.setattr(paths, "output_dir", lambda: tmp_path)
+    first = gui._single_instance()
+    assert first is not None
+    if __import__("sys").platform == "win32":
+        assert gui._single_instance() is None       # 同じプロセスでも別の開き方なら取れない
+    else:   # flock は同じプロセスなら取れてしまうので、別プロセスで確かめる
+        import subprocess, sys
+        code = ("import sys; sys.path.insert(0, %r); from feedback_app import paths, gui; "
+                "paths.output_dir = lambda: __import__('pathlib').Path(%r); "
+                "print(gui._single_instance() is None)") % (str(__import__('pathlib').Path.cwd()), str(tmp_path))
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+        assert out.stdout.strip() == "True", out.stderr
+    first.close()
+    second = gui._single_instance()
+    assert second is not None
+    second.close()

@@ -26,7 +26,8 @@ log = logging.getLogger(__name__)
 
 POLL_SEC = 0.8          # 活動量計が置かれたか・外されたかを見る間隔
 SCAN_SEC = 2.0          # トレイの抜き差しを見る間隔
-NOT_READY_SEC = 6.0     # 0x72 (応じない) がこれだけ続いたら「置き直して」と出す
+NOT_READY_SEC = 20.0    # 0x72 (置いてあるが応じない) がこれだけ続いたら「置き直して」と出す。
+                        # 置いた直後や起動直後は 10 秒ほど応じないことがある (実機のログより)
 MAX_FAILURES = 2        # 同じ活動量計で続けて失敗したら、取り外すまで再挑戦しない
 
 
@@ -55,6 +56,13 @@ class TrayWatcher(threading.Thread):
     def stop(self):
         self.stop_event.set()
 
+    def _end(self, tray):
+        """活動量計との通信を終える。返事が来なくても見張りは続ける (外された・済んだ活動量計ではよくある)。"""
+        try:
+            tray.transceive(device.CMD_END, retry=1)
+        except device.DeviceError as e:
+            log.debug("トレイ%d: 終了の命令に返事なし: %s", self.tray_no, e)
+
     def run(self):
         tray = device.Tray()
         try:
@@ -63,6 +71,7 @@ class TrayWatcher(threading.Thread):
             self._state("gone", str(e))
             return
         log.info("トレイ%d の見張りを開始", self.tray_no)
+        self._state("wait", "トレイの様子を確かめています…")
         done_serial = None        # 抽出が終わって、まだ外されていない活動量計
         failures: dict[str, int] = {}
         not_ready_since = None
@@ -80,8 +89,11 @@ class TrayWatcher(threading.Thread):
                     elif status == 0x72:                  # 置いてあるが応じない
                         if done_serial is None:
                             not_ready_since = not_ready_since or time.time()
-                            if time.time() - not_ready_since > NOT_READY_SEC:
-                                self._state("error", "活動量計が応答しません。トレイに置き直してください。")
+                            if time.time() - not_ready_since <= NOT_READY_SEC:
+                                self._state("wait", "活動量計の応答を待っています…")
+                            else:
+                                self._state("error", "活動量計が応答しません。抽出が済んだものなら取り外し、"
+                                                     "まだなら置き直してください。")
                     elif status is None and not device.Tray.find_path(self.path):
                         raise                                # トレイが外された
                     else:
@@ -94,14 +106,14 @@ class TrayWatcher(threading.Thread):
                 not_ready_since = None
                 serial = device.parse_serial(frame)
                 if serial == done_serial or failures.get(serial, 0) >= MAX_FAILURES:
-                    tray.transceive(device.CMD_END, retry=1)
+                    self._end(tray)
                     self.stop_event.wait(POLL_SEC)
                     continue
 
                 ok, reason = self.handler.should_extract(serial, self.tray_no)
                 if not ok:
                     time.sleep(device.WAIT_AFTER_SETUP)
-                    tray.transceive(device.CMD_END, retry=1)
+                    self._end(tray)
                     done_serial = serial
                     self._state("remove", reason)
                     continue

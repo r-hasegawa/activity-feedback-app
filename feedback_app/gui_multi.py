@@ -21,6 +21,7 @@ TRAY_TEXT = {
     "remove": "",
     "error": "",
     "gone": "外されました",
+    "wait": "",
 }
 
 
@@ -69,7 +70,7 @@ class TrayPanel(ttk.LabelFrame):
             text = f"{message}  {progress * 100:.0f}%"
         var.set(text)
         bar.configure(value=progress if state in ("reading", "remove") else 0)
-        color = {"reading": "#1d4ed8", "remove": "#15803d", "error": "#c2410c", "gone": "gray"}.get(state, "")
+        color = {"reading": "#1d4ed8", "remove": "#15803d", "error": "#c2410c", "gone": "gray", "wait": "gray"}.get(state, "")
         label.configure(foreground=color)
 
 
