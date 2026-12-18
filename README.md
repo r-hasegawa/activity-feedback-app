@@ -66,8 +66,9 @@ Excel の「CSV」でも「CSV UTF-8」でも読める。「空の名簿を保�
 PDF の見た目は「テンプレート」で決まる。事業者ごとにテンプレートのフォルダを作り、画面の
 「レポートのテンプレート」で選ぶ (前回選んだものを覚えておく)。
 
-**テンプレートの作成ツール**: https://r-hasegawa.github.io/activity-feedback-app/
-(ブラウザで開くだけで使える。画像などはパソコンの外に送らない。中身は `docs/index.html`)。
+**テンプレートの作成ツール**: https://activity-feedback.onrender.com/
+(ブラウザで開くだけで使える。画像などはパソコンの外に送らない。中身は `docs/index.html`。
+Render の Static Site で `docs/` だけを公開していて、`docs/` を変えて push すると自動で公開し直す)。
 部品をドラッグで配置し、「保存 (zip)」した zip をアプリと同じフォルダの `templates/` に入れると、
 アプリが自動で展開して選択肢に出す。zip を新しくすれば展開し直す。
 
