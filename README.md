@@ -166,5 +166,8 @@ Run workflow のときに「Releases に置く版」へ `v1.0.0` のような版
 できてから Releases にも置く。こちらはログインなしでダウンロードでき、消えない。いつも最新を取れる URL:
 - Windows: `https://github.com/r-hasegawa/activity-feedback-app/releases/latest/download/FeedbackApp-windows.exe`
 - Mac: `https://github.com/r-hasegawa/activity-feedback-app/releases/latest/download/FeedbackApp-mac.zip`
+アプリのバージョンは、ウィンドウのタイトルとログの起動の行 (`start v1.0.4 …`) に出る。Releases に置かない
+ビルドは「開発版 (commit の先頭 7 文字)」、手元で `main.py` から動かすと「開発版」。
+
 アプリに入っているのは見本のテンプレートだけなので、配るときはアプリと同じフォルダに
 `templates/` を作って、事業者のテンプレートのフォルダを入れる。

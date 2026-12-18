@@ -40,6 +40,19 @@ jobs:
       - name: テスト
         run: python -m pytest -q tests
 
+      - name: バージョンを書き込む
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python - <<'PY'
+          import os
+          v = os.environ.get("VERSION", "").strip() or f"開発版 ({os.environ['GITHUB_SHA'][:7]})"
+          with open("feedback_app/_build_version.py", "w", encoding="utf-8") as f:
+              f.write(f"VERSION = {v!r}\n")
+          print("VERSION =", v)
+          PY
+
       - name: ビルド
         run: pyinstaller --noconfirm FeedbackApp.spec
 

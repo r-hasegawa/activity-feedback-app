@@ -15,7 +15,8 @@ def run(out_dir: str) -> int:
     out.mkdir(parents=True, exist_ok=True)
     lines, ok = [], True
     try:
-        from . import paths, printing
+        from . import paths, printing, version
+        lines.append(f"バージョン: {version.VERSION}")
         from .report.preview import preview
         from .report.template import load_template
         made, _ = preview(load_template(paths.assets_dir() / "templates" / "sample"), out, paths.default_font())

@@ -14,7 +14,7 @@ import traceback
 from datetime import date, datetime
 from tkinter import filedialog, messagebox, ttk
 
-from . import device, paths, pipeline, printing
+from . import device, paths, pipeline, printing, version
 from .rawdata import RawDataError, RawFile
 from .report.preview import preview
 from .report.template import TemplateError, list_templates
@@ -98,7 +98,7 @@ def fit_to_screen(root: tk.Tk, want_w: int, want_h: int) -> int:
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
-        root.title("活動量計 フィードバック作成")
+        root.title(version.TITLE)
         self.window_height = fit_to_screen(root, 900, 790)
         root.minsize(640, 420)
         self.events: queue.Queue = queue.Queue()
@@ -444,7 +444,7 @@ class App:
             self.manager = None
         if self.batch_tab and self.batch_tab.session:
             self.batch_tab.session.close()
-        self.root.title("活動量計 フィードバック作成 (終了しています…)")
+        self.root.title(f"{version.TITLE} (終了しています…)")
         self.status.set("終了しています…")
         deadline = time.monotonic() + 4
 
@@ -687,11 +687,11 @@ def main():
         logging.info("すでに起動しているので終了")
         root = tk.Tk()
         root.withdraw()
-        messagebox.showinfo("活動量計 フィードバック作成",
+        messagebox.showinfo(version.TITLE,
                             "このアプリはすでに起動しています。\n開いているウィンドウを使ってください。")
         root.destroy()
         return
-    logging.info("start (log: %s)", log_path)
+    logging.info("start %s (log: %s)", version.VERSION, log_path)
     device.prepare()
     root = tk.Tk()
     App(root)

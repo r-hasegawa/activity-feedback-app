@@ -9,7 +9,7 @@ from PyInstaller.utils.hooks import collect_all
 
 NAME = 'FeedbackApp'
 
-datas, binaries, hiddenimports = [('assets', 'assets')], [], ['hid']
+datas, binaries, hiddenimports = [('assets', 'assets')], [], ['hid', 'feedback_app._build_version']
 if sys.platform == 'win32':
     # 印刷: PDF を画像にする pypdfium2 (中の pdfium の DLL と版の情報ファイルも) と、Windows の印刷の仕組み
     for package in ('pypdfium2', 'pypdfium2_raw'):

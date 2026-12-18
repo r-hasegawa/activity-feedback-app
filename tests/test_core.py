@@ -180,3 +180,8 @@ def test_wait_for_safe_time():
     assert slept == []
     device.wait_for_safe_time(lambda: datetime(2026, 1, 1, 9, 59, 50), sleep=slept.append)
     assert slept == [11]
+
+
+def test_version_shown_in_title():
+    from feedback_app import version
+    assert version.VERSION and version.TITLE == f"{version.APP_NAME} {version.VERSION}"
