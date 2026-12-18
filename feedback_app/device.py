@@ -13,6 +13,7 @@ USB 通信トレイは USB HID 機器 (VID 0x0590 / PID 0x0094)。通信の仕�
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from collections import deque
 from datetime import datetime, timedelta
@@ -74,6 +75,41 @@ def prepare() -> None:
         pass  # 抽出するときに「見つかりません」と伝える
 
 
+def windows_tray_paths() -> list[bytes]:
+    """Windows: つながっている USB 通信トレイの path を、トレイと通信せずに得る。
+
+    hidapi の enumerate は Windows では機器ごとに名前やメーカーを問い合わせる。
+    数秒おきに探すと、活動量計とやり取りしているトレイを待たせて通信が失敗したり、
+    返事を待つ間アプリ全体が止まったりするため、Windows の機器一覧 (cfgmgr32) から path だけを読む。
+    path の形は hidapi と同じ (…HID#VID_0590&PID_0094#…#{4d1e55b2-…})。
+    """
+    import ctypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", ctypes.c_ulong), ("Data2", ctypes.c_ushort),
+                    ("Data3", ctypes.c_ushort), ("Data4", ctypes.c_ubyte * 8)]
+
+    hid_guid = GUID(0x4D1E55B2, 0xF16F, 0x11CF, (ctypes.c_ubyte * 8)(0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30))
+    cfgmgr = ctypes.WinDLL("cfgmgr32")
+    CR_SUCCESS, CR_BUFFER_SMALL, PRESENT = 0, 0x1A, 0   # PRESENT: 今つながっている機器だけ
+    for _ in range(5):   # 一覧の大きさを聞いてから読む間に機器が増えたら、読み直す
+        size = ctypes.c_ulong(0)
+        cr = cfgmgr.CM_Get_Device_Interface_List_SizeW(ctypes.byref(size), ctypes.byref(hid_guid), None, PRESENT)
+        if cr != CR_SUCCESS:
+            raise OSError(f"CM_Get_Device_Interface_List_SizeW: {cr:#x}")
+        buf = ctypes.create_unicode_buffer(size.value)
+        cr = cfgmgr.CM_Get_Device_Interface_ListW(ctypes.byref(hid_guid), None, buf, size.value, PRESENT)
+        if cr == CR_SUCCESS:
+            break
+        if cr != CR_BUFFER_SMALL:
+            raise OSError(f"CM_Get_Device_Interface_ListW: {cr:#x}")
+    else:
+        raise OSError("機器の一覧を読めません")
+    wanted = f"vid_{VENDOR_ID:04x}&pid_{PRODUCT_ID:04x}"
+    paths = [p for p in buf[:size.value].split("\x00") if p]
+    return sorted({p.encode("utf-8") for p in paths if wanted in p.lower()})
+
+
 class Tray:
     """USB 通信トレイとの送受信。"""
 
@@ -92,6 +128,11 @@ class Tray:
     @staticmethod
     def find() -> list[dict]:
         """つながっている USB 通信トレイ (1台につき1つ。差し口ごとに path が違う)。"""
+        if sys.platform == "win32":
+            try:
+                return [{"path": p} for p in windows_tray_paths()]
+            except Exception as e:  # 念のため、hidapi の探し方に戻す
+                log.warning("Windows の機器一覧を読めません。hidapi で探します: %s", e)
         import hid
         found, seen = [], set()
         for info in hid.enumerate(VENDOR_ID, PRODUCT_ID):

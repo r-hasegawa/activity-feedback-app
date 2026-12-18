@@ -27,12 +27,23 @@ TRAY_TEXT = {
 class TrayPanel(ttk.LabelFrame):
     """トレイごとの様子 (1台1行)。"""
 
-    def __init__(self, parent):
+    def __init__(self, parent, on_reconnect=None):
         super().__init__(parent, text="USB 通信トレイ")
         self.rows: dict[int, tuple[tk.StringVar, ttk.Progressbar, ttk.Label]] = {}
+        if on_reconnect:
+            bar = ttk.Frame(self)
+            bar.pack(fill="x", padx=8, pady=(2, 0))
+            self.btn_reconnect = ttk.Button(bar, text="通信トレイをつなぎ直す", command=on_reconnect)
+            self.btn_reconnect.pack(side="right")
         self.none = ttk.Label(self, text="USB 通信トレイを探しています… (つながっていなければ USB ケーブルを確認してください)",
                               foreground="gray")
         self.none.pack(anchor="w", padx=8, pady=4)
+
+    def show_reconnecting(self):
+        for var, bar, label in self.rows.values():
+            var.set("つなぎ直しています…")
+            bar.configure(value=0)
+            label.configure(foreground="gray")
 
     def set_trays(self, numbers: list[int]):
         for no in list(self.rows):
@@ -110,7 +121,7 @@ class BatchTab(ttk.Frame):
         self.roster_label = tk.StringVar(value="名簿 (CSV) を開いてください。列: 管理番号,氏名,ID,生年月日,性別,身長,体重")
         ttk.Label(top, textvariable=self.roster_label).pack(side="left", padx=8)
 
-        self.trays = TrayPanel(self)
+        self.trays = TrayPanel(self, on_reconnect=app.reconnect_trays)
         self.trays.pack(fill="x", padx=8, pady=4)
 
         bar = ttk.Frame(self)
@@ -468,7 +479,7 @@ class RegisterTab(ttk.Frame):
 
         ttk.Label(self, text="センサを通信トレイに置くと、シリアル番号を読み取ります (数秒)。"
                              "シールの管理番号を入力して Enter を押してください。", wraplength=760).pack(anchor="w", padx=8, pady=(8, 4))
-        self.trays = TrayPanel(self)
+        self.trays = TrayPanel(self, on_reconnect=app.reconnect_trays)
         self.trays.pack(fill="x", padx=8, pady=4)
 
         box = ttk.LabelFrame(self, text="管理番号の入力")

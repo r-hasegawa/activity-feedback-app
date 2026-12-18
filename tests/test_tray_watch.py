@@ -145,3 +145,13 @@ def test_two_trays_extract_in_parallel_and_wait_for_removal(fake):
         mgr.stop()
         session.close()
     assert session.rows["2"].status != ERROR
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Windows の機器一覧")
+def test_windows_tray_paths_reads_device_list():
+    """トレイと通信せずに機器一覧を読めること (トレイが無ければ空)。hidapi の探し方と同じ path になること。"""
+    import hid
+    paths = device.windows_tray_paths()
+    assert isinstance(paths, list) and all(isinstance(p, bytes) for p in paths)
+    by_hidapi = sorted({d["path"] for d in hid.enumerate(device.VENDOR_ID, device.PRODUCT_ID)})
+    assert [p.lower() for p in paths] == [p.lower() for p in by_hidapi]

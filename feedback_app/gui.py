@@ -8,6 +8,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import traceback
 from datetime import date, datetime
@@ -128,6 +129,8 @@ class App:
             messagebox.showerror("センサ台帳を読めません", f"{e}\n\n「まとめて作成」と「センサの登録」は使えません。")
         self.dispatcher = Dispatcher()
         self.manager: TrayManager | None = None
+        self.tray_numbers: dict[bytes, int] = {}   # 差し口 → トレイ番号 (つなぎ直しても同じ番号)
+        self.reconnecting = False
         self.batch_tab = self.register_tab = None
         if self.ledger is not None:
             self.batch_tab = BatchTab(self.notebook, self)
@@ -207,13 +210,47 @@ class App:
             self._stop_manager()
             return
         (self.batch_tab if new == "batch" else self.register_tab).activate()
-        if self.manager is None:
-            self.manager = TrayManager(
-                self.dispatcher,
-                on_state=lambda no, st, msg, pr: self.events.put(("tray", (no, st, msg, pr))),
-                on_trays=lambda nums: self.events.put(("trays", nums)))
-            self.manager.start()
-            logging.info("通信トレイの見張りを開始")
+        if self.manager is None and not self.reconnecting:   # つなぎ直しの途中なら、終わってから始める
+            self._start_manager()
+
+    def _start_manager(self):
+        self.manager = TrayManager(
+            self.dispatcher,
+            on_state=lambda no, st, msg, pr: self.events.put(("tray", (no, st, msg, pr))),
+            on_trays=lambda nums: self.events.put(("trays", nums)))
+        self.manager.numbers = self.tray_numbers
+        self.manager.start()
+        logging.info("通信トレイの見張りを開始")
+
+    def reconnect_trays(self):
+        """USB 通信トレイとの接続をいったん全部切り、探し直してつなぎ直す。"""
+        if self.reconnecting:
+            return
+        if self.manager_busy():
+            messagebox.showwarning("確認", "抽出中のトレイがあります。抽出が終わってから押してください。\n"
+                                   "(抽出の途中で切ると、データが読み取れません)")
+            return
+        if not messagebox.askyesno(
+                "通信トレイをつなぎ直す",
+                "USB 通信トレイとの接続をいったん全部切って、探し直してからつなぎ直します。\n\n"
+                "・トレイに置いてある活動量計は、もう一度読み取ります (抽出済みの人は抽出しません)\n"
+                "・数秒かかります。その間はトレイを使えません\n"
+                "・ランプが点いたまま反応しないなど、これで直らないときは、USB ケーブルを抜き差ししてください\n\n"
+                "つなぎ直しますか？"):
+            return
+        old, self.manager, self.reconnecting = self.manager, None, True
+        for tab in (self.batch_tab, self.register_tab):
+            if tab:
+                tab.trays.show_reconnecting()
+                tab.trays.btn_reconnect.state(["disabled"])
+        self.log("通信トレイをつなぎ直します…")
+
+        def stop_old():
+            if old:
+                old.stop(wait=True)
+            self.events.put(("reconnected", None))
+
+        threading.Thread(target=stop_old, name="tray-reconnect", daemon=True).start()
 
     def _stop_manager(self):
         if self.manager:
@@ -331,14 +368,33 @@ class App:
         self._start(task)
 
     def close(self):
+        if getattr(self, "_closing", False):
+            return
         if (self.busy or self.manager_busy()) and not messagebox.askyesno(
                 "確認", "処理中です。終了すると、抽出中のデータは保存されません。終了しますか？"):
             return
-        self._stop_manager()
+        self._closing = True
+        # トレイの見張りに終わるよう伝え、画面を止めずに待つ (通信中の命令が終わるまで数秒かかることがある)
+        threads = []
+        if self.manager:
+            threads = [w for w in self.manager.watchers.values()] + [self.manager._thread]
+            self.manager.stop(wait=False)
+            self.manager = None
         if self.batch_tab and self.batch_tab.session:
             self.batch_tab.session.close()
-        self.root.quit()
-        self.root.destroy()
+        self.root.title("活動量計 フィードバック作成 (終了しています…)")
+        self.status.set("終了しています…")
+        deadline = time.monotonic() + 4
+
+        def finish():
+            if any(t and t.is_alive() for t in threads) and time.monotonic() < deadline:
+                self.root.after(100, finish)
+                return
+            logging.info("終了")
+            self.root.quit()
+            self.root.destroy()
+
+        finish()
 
     def _entry(self, parent, row, label, var, width, hint=""):
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", **PAD)
@@ -508,6 +564,14 @@ class App:
                     for tab in (self.batch_tab, self.register_tab):
                         tab.trays.set_trays(value)
                     self._log(f"USB 通信トレイ: {len(value)} 台")
+                elif kind == "reconnected":
+                    self.reconnecting = False
+                    for tab in (self.batch_tab, self.register_tab):
+                        if tab:
+                            tab.trays.btn_reconnect.state(["!disabled"])
+                    if self.active_tab() != "single" and self.manager is None:
+                        self._start_manager()
+                    self.log("通信トレイをつなぎ直しました")
                 elif kind == "batch_changed":
                     self.batch_tab.schedule_refresh()
                 elif kind == "reg_serial":
