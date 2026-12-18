@@ -53,6 +53,10 @@ def test_roster_reads_excel_csv_and_reports_errors(tmp_path):
     msg = str(err.value)
     assert "YYYY/MM/DD" in msg and "重複" in msg and "性別" in msg and "体重" in msg
     write_blank(tmp_path / "blank.csv")
+    assert (tmp_path / "blank.csv").read_bytes().decode("cp932").startswith("管理番号,氏名,ID,")   # ひな形は Shift_JIS
+    for enc in ("cp932", "utf-8-sig", "utf-8"):                                  # 名簿はどれでも読める
+        (tmp_path / "e.csv").write_bytes("管理番号,氏名,ID,生年月日,性別,身長,体重\r\n1,髙橋 花子,,1960/4/1,女性,150,50\r\n".encode(enc))
+        assert load_roster(tmp_path / "e.csv")[0].person.name == "髙橋 花子"
     assert load_roster(tmp_path / "blank.csv")[0].person.name == "山田 太郎"
 
 

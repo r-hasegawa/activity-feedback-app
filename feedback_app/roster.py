@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from .export import calc_round
+from .export import ENCODING, calc_round
 from .pipeline import Person
 from .sensors import SensorError, normalize_number, read_csv_text
 
@@ -119,6 +119,6 @@ def load_roster(path) -> list[Entry]:
 
 
 def write_blank(path) -> None:
-    """空の名簿 (1行目と記入例) を Excel で開ける形 (UTF-8 BOM 付き) で書く。"""
+    """空の名簿 (1行目と記入例) を Shift_JIS (Excel の「CSV」と同じ) で書く。"""
     sample = ["1", "山田 太郎", "A001", "1960/04/01", "男性", "165", "60"]
-    Path(path).write_bytes(("\r\n".join([",".join(COLUMNS), ",".join(sample)]) + "\r\n").encode("utf-8-sig"))
+    Path(path).write_bytes(("\r\n".join([",".join(COLUMNS), ",".join(sample)]) + "\r\n").encode(ENCODING))
