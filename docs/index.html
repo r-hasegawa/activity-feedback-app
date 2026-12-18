@@ -35,6 +35,7 @@ aside h2 { font-size: 12px; color: var(--muted); margin: 14px 0 6px; font-weight
 aside h2:first-child { margin-top: 0; }
 .palette button { display: block; width: 100%; text-align: left; margin-bottom: 5px; }
 .palette .chart-btn { padding-left: 18px; }
+[hidden] { display: none !important; }  /* .row などの display より「隠す」を優先 */
 .row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
 .row label { min-width: 52px; color: var(--muted); }
 .row .unit { color: var(--muted); }
@@ -848,10 +849,20 @@ async function pasteClipboard() {
   }
   const samePage = clipboard.page === pageKind;
   if (samePage) clipboard.pastes += 1;
+  const offset = samePage ? 5 * Math.max(0, clipboard.pastes) : 0;
+  for (const item of items) { item.x += offset; item.y += offset; }
+  // 紙からはみ出すとき (横向きのレポートから縦向きのデータなしのページへ貼るときなど) は、並びを保ったまま内側へ寄せる
+  const [pw, ph] = paperOf(pageKind), b = bounds(items);
+  const fit = (start, size, paper) => Math.max(0, Math.min(start, paper - size)) - start;
+  const dx = fit(b.x, b.w, pw), dy = fit(b.y, b.h, ph);
+  for (const item of items) { item.x += dx; item.y += dy; }
   pushUndo();
-  insertCopies(items, samePage ? 5 * Math.max(0, clipboard.pastes) : 0);
-  setStatus(`${items.length} 個の部品を貼り付けました。` +
-    (pageKind === "no_data" && charts ? ` (グラフ ${charts} 個は、データなしのページには置けないので除きました)` : ""));
+  insertCopies(items, 0);
+  const notes = [];
+  if (pageKind === "no_data" && charts) notes.push(`グラフ ${charts} 個は、データなしのページには置けないので除きました`);
+  if (dx || dy) notes.push(b.w > pw || b.h > ph ? "紙より大きいので、左上に寄せました。大きさを確かめてください"
+                                            : "紙からはみ出すので、内側に寄せました");
+  setStatus(`${items.length} 個の部品を貼り付けました。` + notes.map((n) => ` (${n})`).join(""));
 }
 function alignSelected(how) {
   const els = selectedEls();
