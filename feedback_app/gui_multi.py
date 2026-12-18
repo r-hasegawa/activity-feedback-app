@@ -468,6 +468,10 @@ def _finished_pdfs(session, numbers) -> list:
 
 # ====================================================================== センサの登録
 
+CHANGE_WARNING = ("【注意】このセンサや番号を配っている途中なら、全員の抽出が終わってから変えてください。\n"
+                  "途中で変えると、別の人のデータとして PDF ができるおそれがあります。")
+
+
 class RegisterHandler:
     def __init__(self, ledger: SensorLedger, events):
         self.ledger, self.events = ledger, events
@@ -524,6 +528,7 @@ class RegisterTab(ttk.Frame):
         self.count_var = tk.StringVar()
         ttk.Label(btns, textvariable=self.count_var).pack(side="left")
         ttk.Button(btns, text="選んだ登録を削除", command=self.remove_selected).pack(side="right")
+        ttk.Button(btns, text="番号を変更…", command=self.change_number).pack(side="right", padx=4)
         ttk.Button(btns, text="台帳のフォルダを開く", command=lambda: app.open_file(app.ledger.path)).pack(side="right", padx=4)
         self.refresh()
 
@@ -575,7 +580,8 @@ class RegisterTab(ttk.Frame):
             if "数字" in str(e) or not text:
                 messagebox.showwarning("確認", str(e) if text else "管理番号を入力してください")
                 return
-            if not messagebox.askyesno("確認", f"{e}\n\n台帳を書き換えて、センサ {serial} を管理番号 {normalize_number(text)} にしますか？"):
+            if not messagebox.askyesno("確認", f"{e}\n\n台帳を書き換えて、センサ {serial} を管理番号 {normalize_number(text)} にしますか？\n\n"
+                                               f"{CHANGE_WARNING}", icon="warning", default="no"):
                 return
             sensor = self.app.ledger.register(text, serial, replace=True)
         self.app.log(f"登録: 管理番号 {sensor.number} = センサ {serial}")
@@ -588,6 +594,33 @@ class RegisterTab(ttk.Frame):
             self.pending.pop(0)
             self.number_var.set("")
             self._show_pending()
+
+    def change_number(self):
+        """選んだセンサの管理番号を変える (トレイに置かなくてもよい)。"""
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo("番号を変更", "表で、番号を変えるセンサを選んでください。")
+            return
+        serial = sel[0]
+        old = self.app.ledger.number_of(serial)
+        text = simpledialog.askstring("番号を変更", f"センサ {serial} (今の管理番号 {old}) の新しい管理番号:", parent=self)
+        if text is None:
+            return
+        try:
+            new = normalize_number(text)
+        except SensorError as e:
+            messagebox.showwarning("確認", str(e) if text.strip() else "管理番号を入力してください")
+            return
+        if new == old:
+            return
+        other = self.app.ledger.serial_of(new)
+        lost = f"管理番号 {new} は今、センサ {other} が使っています。センサ {other} は未登録に戻ります。\n\n" if other else ""
+        if not messagebox.askyesno("確認", f"センサ {serial} の管理番号を {old} から {new} に変えますか？\n\n{lost}{CHANGE_WARNING}",
+                                   icon="warning", default="no"):
+            return
+        self.app.ledger.register(new, serial, replace=True)
+        self.app.log(f"番号を変更: センサ {serial} 管理番号 {old} → {new}" + (f" (センサ {other} は未登録に戻りました)" if other else ""))
+        self.refresh(highlight=serial)
 
     def remove_selected(self):
         sel = self.tree.selection()

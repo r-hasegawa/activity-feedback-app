@@ -259,3 +259,32 @@ def test_vanished_records_note_stays_after_pdf(out):
         assert "残っていません" in again.rows["1"].message and "残っていません" in again.rows["1"].note
     finally:
         again.close()
+
+
+def test_change_number_of_registered_sensor(tmp_path, monkeypatch):
+    """番号を変更: 注意を見せて「はい」のときだけ変える。その番号を使っていた別のセンサは未登録に戻る。"""
+    from types import SimpleNamespace
+    from feedback_app import gui_multi
+
+    led = SensorLedger(tmp_path / "sensors.csv")
+    led.register("1", "11110001")
+    led.register("2", "11110002")
+    tab = SimpleNamespace(app=SimpleNamespace(ledger=led, log=lambda m: None),
+                          tree=SimpleNamespace(selection=lambda: ("11110001",)), refresh=lambda highlight=None: None)
+    asked = []
+
+    def change(text, yes):
+        asked.clear()
+        monkeypatch.setattr(gui_multi.simpledialog, "askstring", lambda *a, **k: text)
+        monkeypatch.setattr(gui_multi.messagebox, "askyesno", lambda t, m, **k: asked.append(m) or yes)
+        monkeypatch.setattr(gui_multi.messagebox, "showwarning", lambda *a, **k: None)
+        gui_multi.RegisterTab.change_number(tab)
+        return led.number_of("11110001"), led.number_of("11110002")
+
+    assert change(None, True) == ("1", "2") and not asked         # 取り消し
+    assert change("A-1", True) == ("1", "2") and not asked        # 数字でない
+    assert change("001", True) == ("1", "2") and not asked        # 同じ番号
+    assert change("5", False) == ("1", "2") and "抽出が終わってから" in asked[0]
+    assert change("5", True) == ("5", "2")
+    assert change("2", True) == ("2", None) and "11110002 は未登録に戻ります" in asked[0]
+    assert SensorLedger(tmp_path / "sensors.csv").number_of("11110001") == "2"
