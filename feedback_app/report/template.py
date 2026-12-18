@@ -64,7 +64,7 @@ FLAGS = {
 }
 # 文章に差し込めるもの
 VARIABLES = {
-    "name": "氏名", "age": "年齢", "target_group": "推奨値の対象 (18〜64歳 / 65歳以上)",
+    "name": "氏名 (アプリで「ID」を選ぶと ID)", "age": "年齢", "target_group": "推奨値の対象 (18〜64歳 / 65歳以上)",
     "ex_week": "1週間の身体活動量 (メッツ・時)", "ex_target": "身体活動量の推奨値",
     "ex_percent": "身体活動量の達成度 (%)", "steps_avg": "1日平均の歩数", "steps_target": "歩数の推奨値",
     "steps_percent": "歩数の達成度 (%)", "mvpa_avg": "1日平均の中・高強度の活動時間 (分)",

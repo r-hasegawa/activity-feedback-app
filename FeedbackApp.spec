@@ -5,14 +5,24 @@
 # ターミナル (コンソール) は表示しない。assets (背景画像・フォント) はアプリに同梱する。
 import sys
 
+from PyInstaller.utils.hooks import collect_all
+
 NAME = 'FeedbackApp'
+
+datas, binaries, hiddenimports = [('assets', 'assets')], [], ['hid']
+if sys.platform == 'win32':
+    # 印刷: PDF を画像にする pypdfium2 (中の pdfium の DLL と版の情報ファイルも) と、Windows の印刷の仕組み
+    for package in ('pypdfium2', 'pypdfium2_raw'):
+        d, b, h = collect_all(package)
+        datas, binaries, hiddenimports = datas + d, binaries + b, hiddenimports + h
+    hiddenimports += ['win32print', 'win32ui', 'win32gui', 'win32con']
 
 a = Analysis(
     ['main.py'],
     pathex=[],
-    binaries=[],
-    datas=[('assets', 'assets')],
-    hiddenimports=['hid'],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

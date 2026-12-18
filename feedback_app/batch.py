@@ -41,6 +41,7 @@ NO_DATA = "完了 (データなし)"
 ERROR = "要対応"
 FINISHED = (DONE, NO_DATA)
 STATE_FILE = "進行状況.json"
+PDF_FAILED = "PDF を作れませんでした"   # この言葉で始まる「要対応」は、抽出済みで PDF だけ作り直せばよい
 SAVED_KEYS = ("name", "birth", "status", "serial", "message", "raw_file", "pdf")
 
 
@@ -100,6 +101,9 @@ class BatchSession:
     correction: bool
     ledger: SensorLedger
     on_change: Callable[[], None] = lambda: None
+    use_id: bool = False                      # レポートに氏名の代わりに ID を印字する
+    # PDF ができるたびに呼ぶ (管理番号, PDF, 新しく抽出した分か)。作り直しのときは新しくない (自動で印刷しない)
+    on_pdf: Callable[[str, Path, bool], None] = lambda number, pdf, fresh: None
     entries: dict[str, Entry] = field(default_factory=dict)
     rows: dict[str, Row] = field(default_factory=dict)
     unassigned: dict[str, Unassigned] = field(default_factory=dict)
@@ -147,7 +151,7 @@ class BatchSession:
             if row.status == READING:                     # 抽出の途中で閉じた
                 row.status, row.message = PENDING, "前回、抽出の途中で終了しました。もう一度置いてください。"
             elif row.status == MAKING and row.raw_file:   # PDF の途中で閉じた
-                self._jobs.put(number)
+                self._jobs.put((number, False))
         for serial, saved in state.get("unassigned", {}).items():
             if saved.get("raw_file"):
                 u = Unassigned(serial, saved["raw_file"], saved.get("number", ""), saved.get("status", ""), saved.get("message", ""))
@@ -236,7 +240,7 @@ class BatchSession:
             row = self._row_for_serial(raw.serial)
             if row:
                 row.raw_file, row.status, row.message, row.progress = str(raw_file), MAKING, "", 1.0
-                self._jobs.put(row.number)
+                self._jobs.put((row.number, True))
                 msg = f"{self.label(row.number)} さん 抽出完了。取り外してください"
             else:
                 u = self.unassigned[raw.serial]
@@ -295,7 +299,7 @@ class BatchSession:
             if row and (row.status not in FINISHED or row.redo):
                 row.serial, row.raw_file, row.status, row.message, row.redo = serial, u.raw_file, MAKING, "", False
                 del self.unassigned[serial]
-                self._jobs.put(row.number)
+                self._jobs.put((row.number, True))
             elif number and not row:
                 u.number, u.message = number, f"管理番号 {number} は名簿にありません"
             elif row:
@@ -309,22 +313,31 @@ class BatchSession:
             row.status, row.message = PENDING, "再抽出: センサを置いてください"
             self._changed()
 
-    def remake_pdfs(self, template: Template, correction: bool) -> int:
-        """テンプレートを変えたときなどに、抽出済みの人の PDF を作り直す。"""
+    def remake_pdfs(self, template: Template, correction: bool, use_id: bool | None = None) -> int:
+        """テンプレートを変えたときなどに、抽出済みの人の PDF を作り直す (PDF だけ失敗していた人も)。"""
         with self.lock:
             self.template, self.correction = template, correction
+            if use_id is not None:
+                self.use_id = use_id
             n = 0
             for row in self.rows.values():
-                if row.status in FINISHED and row.raw_file:
-                    row.status = MAKING
-                    self._jobs.put(row.number)
+                pdf_failed = row.status == ERROR and row.message.startswith(PDF_FAILED)
+                if (row.status in FINISHED or pdf_failed) and row.raw_file:
+                    row.status, row.message = MAKING, ""
+                    self._jobs.put((row.number, False))
                     n += 1
             self._changed()
             return n
 
-    def set_options(self, template: Template, correction: bool):
+    def set_options(self, template: Template, correction: bool, use_id: bool | None = None):
         with self.lock:
             self.template, self.correction = template, correction
+            if use_id is not None:
+                self.use_id = use_id
+
+    def missing_ids(self) -> list[str]:
+        """名簿で ID が空の人 (管理番号)。"""
+        return [n for n, e in self.entries.items() if not e.person.subject_id.strip()]
 
     def close(self):
         self._jobs.put(None)
@@ -333,18 +346,22 @@ class BatchSession:
 
     def _pdf_loop(self):
         while True:
-            number = self._jobs.get()
-            if number is None:
+            job = self._jobs.get()
+            if job is None:
                 return
+            number, fresh = job
             with self.lock:
                 row = self.rows[number]
                 entry = self.entries[number]
-                raw_file, template, correction = row.raw_file, self.template, self.correction
+                raw_file, template, correction, use_id = row.raw_file, self.template, self.correction, self.use_id
+            made = None
             try:
+                if use_id and not entry.person.subject_id.strip():
+                    raise ValueError("ID が空です。名簿に ID を入れて開き直し、「全員の PDF を作り直す」を押してください")
                 raw = RawFile.load(Path(raw_file))
                 out = self.folder / f"{number.zfill(self.width)}_{pipeline._safe(entry.person.name)}"
                 result = {}
-                pdf = pipeline.make_feedback(raw, entry.person, template, correction, out, result)
+                pdf = pipeline.make_feedback(raw, entry.person, template, correction, out, result, use_id=use_id)
                 pdf_dir = self.folder / "PDF"
                 pdf_dir.mkdir(exist_ok=True)
                 copy = pdf_dir / f"{out.name}.pdf"
@@ -354,9 +371,12 @@ class BatchSession:
                     row.status = DONE if result.get("has_data") else NO_DATA
                     row.message = "" if result.get("has_data") else "装着400分以上の日がないため、データなしのページを作りました"
                 log.info("PDF 作成: %s", copy)
+                made = copy
             except Exception as e:
                 log.exception("PDF 作成失敗: %s", number)
                 with self.lock:
-                    row.status, row.message = ERROR, f"PDF を作れませんでした: {e}"
+                    row.status, row.message = ERROR, f"{PDF_FAILED}: {e}"
             with self.lock:
                 self._changed()
+            if made:
+                self.on_pdf(number, made, fresh)

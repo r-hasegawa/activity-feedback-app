@@ -13,7 +13,7 @@ import traceback
 from datetime import date, datetime
 from tkinter import filedialog, messagebox, ttk
 
-from . import device, paths, pipeline
+from . import device, paths, pipeline, printing
 from .rawdata import RawDataError, RawFile
 from .report.preview import preview
 from .report.template import TemplateError, list_templates
@@ -66,7 +66,7 @@ class App:
     def __init__(self, root: tk.Tk):
         self.root = root
         root.title("活動量計 フィードバック作成")
-        root.geometry("900x760")
+        root.geometry("900x790")
         root.minsize(720, 600)
         self.events: queue.Queue = queue.Queue()
         self.busy = False
@@ -87,6 +87,32 @@ class App:
         self.correction = tk.BooleanVar(value=True)
         ttk.Checkbutton(tbox, text="0補正を行う", variable=self.correction,
                         command=self._template_changed).pack(side="left", padx=12)
+
+        # レポートに印字する名前と、印刷 (どのタブでも共通)
+        obox = ttk.LabelFrame(root, text="レポートの名前と印刷")
+        obox.pack(fill="x", padx=12, pady=4)
+        ttk.Label(obox, text="名前:").pack(side="left", padx=(8, 2), pady=6)
+        self.use_id = tk.BooleanVar(value=self.settings.get("name_on_report") == "id")
+        for text, value in (("氏名", False), ("ID", True)):
+            ttk.Radiobutton(obox, text=text, variable=self.use_id, value=value,
+                            command=self._name_mode_changed).pack(side="left", padx=2)
+        ttk.Separator(obox, orient="vertical").pack(side="left", fill="y", padx=10, pady=4)
+        ttk.Label(obox, text="プリンタ:").pack(side="left", padx=(0, 2))
+        self.printer = tk.StringVar()
+        self.printer_combo = ttk.Combobox(obox, textvariable=self.printer, state="readonly", width=26)
+        self.printer_combo.pack(side="left")
+        self.printer_combo.bind("<<ComboboxSelected>>", lambda _e: self._print_settings_changed())
+        ttk.Label(obox, text="部数").pack(side="left", padx=(8, 2))
+        self.copies = tk.StringVar(value=str(self.settings.get("copies", 1)))
+        ttk.Spinbox(obox, from_=1, to=20, width=3, textvariable=self.copies,
+                    command=self._print_settings_changed).pack(side="left")
+        self.copies.trace_add("write", lambda *_: self._print_settings_changed())
+        self.auto_print = tk.BooleanVar(value=bool(self.settings.get("auto_print", False)))
+        ttk.Checkbutton(obox, text="作ったらすぐ印刷", variable=self.auto_print,
+                        command=self._print_settings_changed).pack(side="left", padx=8)
+        ttk.Button(obox, text="一覧を更新", command=self.reload_printers).pack(side="left", padx=4)
+        self.print_queue = printing.PrintQueue(lambda pdf, ok, msg: self.events.put(("printed", (ok, msg))))
+        self._print_error_shown = False
 
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(fill="both", expand=True, padx=12, pady=4)
@@ -115,6 +141,7 @@ class App:
         self.log_text.pack(fill="x", padx=12, pady=(4, 12))
 
         self.reload_templates()
+        self.reload_printers()
         root.after(100, self._poll)
 
     def _build_single(self, root):
@@ -126,8 +153,9 @@ class App:
         self.gender = tk.IntVar(value=0)
         self.height = tk.StringVar()
         self.weight = tk.StringVar()
-        self._entry(form, 0, "氏名", self.name, 24, "PDF に印字します")
-        self._entry(form, 1, "ID (任意)", self.subject_id, 16, "CSV のファイル名に使います (空ならシリアル番号)")
+        self._entry(form, 0, "氏名", self.name, 24, "PDF に印字します (上の「名前」が「氏名」のとき)")
+        self._entry(form, 1, "ID", self.subject_id, 16,
+                    "上の「名前」が「ID」のときは PDF に印字します。CSV のファイル名にも使います (空ならシリアル番号)")
         self._entry(form, 2, "生年月日", self.birth, 12, "例: 1960/04/01")
         ttk.Label(form, text="性別").grid(row=3, column=0, sticky="w", **PAD)
         g = ttk.Frame(form)
@@ -143,6 +171,10 @@ class App:
         self.btn_device.pack(side="left", expand=True, fill="x", padx=4, ipady=6)
         self.btn_file = ttk.Button(buttons, text="保存済みの生データから作成", command=self.from_file)
         self.btn_file.pack(side="left", padx=4, ipady=6)
+        self.last_pdf = None
+        self.btn_print = ttk.Button(buttons, text="作った PDF を印刷", command=lambda: self.print_pdfs([self.last_pdf]))
+        self.btn_print.pack(side="left", padx=4, ipady=6)
+        self.btn_print.state(["disabled"])
 
         self.progress = ttk.Progressbar(root, mode="determinate", maximum=1)
         self.progress.pack(fill="x", padx=12, pady=(6, 0))
@@ -209,6 +241,56 @@ class App:
     def log(self, message):
         logging.info(message)
         self._log(message)
+
+    # ------------------------------------------------------------ レポートの名前と印刷
+
+    def _name_mode_changed(self):
+        self.settings["name_on_report"] = "id" if self.use_id.get() else "name"
+        save_settings(self.settings)
+        self.log("レポートの名前: " + ("ID" if self.use_id.get() else "氏名"))
+        if self.batch_tab:
+            self.batch_tab.options_changed()
+            self.batch_tab.warn_missing_ids()
+
+    def reload_printers(self):
+        try:
+            names, default = printing.list_printers()
+        except Exception as e:
+            logging.exception("プリンタの一覧を読めません")
+            names, default = [], None
+            self._log(f"× プリンタの一覧を読めません: {e}")
+        self.printer_combo["values"] = names
+        saved = self.settings.get("printer")
+        self.printer.set(saved if saved in names else default or (names[0] if names else ""))
+        if not names:
+            self._log("プリンタが見つかりません (印刷するときは、PC にプリンタを追加してから「一覧を更新」を押してください)")
+
+    def copies_count(self) -> int:
+        try:
+            return min(20, max(1, int(self.copies.get())))
+        except ValueError:
+            return 1
+
+    def _print_settings_changed(self):
+        self.settings.update(printer=self.printer.get(), copies=self.copies_count(), auto_print=self.auto_print.get())
+        save_settings(self.settings)
+
+    def print_pdfs(self, pdfs, auto: bool = False) -> bool:
+        """PDF を順番に印刷に送る。auto (作ったらすぐ印刷) のときは、確認の画面を出さない。"""
+        pdfs = [p for p in pdfs if p]
+        if not pdfs:
+            return False
+        printer = self.printer.get()
+        if not printer:
+            if not self._print_error_shown:
+                self._print_error_shown = True
+                messagebox.showwarning("確認", "プリンタを選んでください (一覧に無ければ、PC にプリンタを追加して「一覧を更新」)。")
+            return False
+        for pdf in pdfs:
+            self.print_queue.add(pdf, printer, self.copies_count())
+        if not auto:
+            self._log(f"印刷に送ります: {len(pdfs)} 件 → {printer} ({self.copies_count()} 部ずつ)")
+        return True
 
     # ------------------------------------------------------------ テンプレート
 
@@ -284,6 +366,8 @@ class App:
         weight = self._int(self.weight.get(), 10, 250)
         if weight is None:
             problems.append("体重を kg の整数で入力してください (10〜250)")
+        if self.use_id.get() and not self.subject_id.get().strip():
+            problems.append("上の「名前」を「ID」にしているので、ID を入力してください")
         if problems:
             messagebox.showwarning("入力を確認してください", "\n".join(problems))
             return None
@@ -302,7 +386,8 @@ class App:
     def from_device(self):
         person, tpl = self._person(), self._template()
         if person and self._check_template(tpl):
-            self._start(lambda: self._device_task(person, tpl))
+            use_id = self.use_id.get()
+            self._start(lambda: self._device_task(person, tpl, use_id))
 
     def _check_template(self, tpl) -> bool:
         if tpl is None:
@@ -319,7 +404,8 @@ class App:
             title="生データを選択", initialdir=pipeline.raw_dir() if pipeline.raw_dir().exists() else paths.app_dir(),
             filetypes=[("生データ", "*.csv")])
         if path:
-            self._start(lambda: self._file_task(person, path, tpl))
+            use_id = self.use_id.get()
+            self._start(lambda: self._file_task(person, path, tpl, use_id))
 
     def _start(self, task):
         if self.busy:
@@ -344,7 +430,7 @@ class App:
 
         threading.Thread(target=run, daemon=True).start()
 
-    def _device_task(self, person, tpl):
+    def _device_task(self, person, tpl, use_id):
         self.events.put(("status", "活動量計と通信しています…"))
         raw = device.download(
             on_progress=lambda done, total: self.events.put(("progress", (done, total))),
@@ -354,16 +440,16 @@ class App:
         )
         saved = raw.save(pipeline.raw_dir())
         self.events.put(("log", f"生データを保存しました: {saved.name}"))
-        self._make(person, raw, tpl)
+        self._make(person, raw, tpl, use_id)
 
-    def _file_task(self, person, path, tpl):
+    def _file_task(self, person, path, tpl, use_id):
         raw = RawFile.load(path)
         self.events.put(("log", f"センサID {raw.serial}: {raw.start:%Y/%m/%d %H:%M} 〜 {raw.end:%Y/%m/%d %H:%M}"))
-        self._make(person, raw, tpl)
+        self._make(person, raw, tpl, use_id)
 
-    def _make(self, person, raw, tpl):
+    def _make(self, person, raw, tpl, use_id):
         self.events.put(("status", "PDF を作成しています…"))
-        pdf = pipeline.make_feedback(raw, person, tpl, self.correction.get())
+        pdf = pipeline.make_feedback(raw, person, tpl, self.correction.get(), use_id=use_id)
         logging.info("PDF 作成: %s (生データ %s, 0補正 %s)", pdf, raw.file_name, "あり" if self.correction.get() else "なし")
         self.events.put(("done", pdf))
 
@@ -386,8 +472,24 @@ class App:
                 elif kind == "done":
                     self.status.set("完了しました")
                     self._log(f"PDF を作成しました: {value}")
-                    if messagebox.askyesno("完了", f"PDF を作成しました。\n{value.name}\n\n保存先のフォルダを開きますか？"):
+                    self.last_pdf = value
+                    self.btn_print.state(["!disabled"])
+                    printed = self.auto_print.get() and self.print_pdfs([value], auto=True)
+                    note = "印刷に送りました。\n\n" if printed else ""
+                    if messagebox.askyesno("完了", f"PDF を作成しました。\n{value.name}\n\n{note}保存先のフォルダを開きますか？"):
                         open_in_file_manager(value)
+                elif kind == "printed":
+                    ok, msg = value
+                    self._log(("印刷: " if ok else "× ") + msg)
+                    if ok:
+                        self._print_error_shown = False
+                    elif not self._print_error_shown:   # 続けて失敗しても、画面で知らせるのは1回
+                        self._print_error_shown = True
+                        messagebox.showerror("印刷できませんでした", msg + "\n\nプリンタの電源・用紙・接続を確かめてください。")
+                elif kind == "batch_pdf":
+                    pdf, fresh = value
+                    if fresh and self.auto_print.get():
+                        self.print_pdfs([pdf], auto=True)
                 elif kind == "previewed":
                     self.status.set("試し刷りを作りました")
                     self._log(f"試し刷り: {value.parent}")

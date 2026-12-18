@@ -43,12 +43,23 @@ def _safe(name: str) -> str:
     return re.sub(r'[\\/:*?"<>|\s]+', "_", name).strip("_") or "noname"
 
 
+def report_name(person: Person, use_id: bool) -> str:
+    """レポートに印字する名前。use_id なら氏名の代わりに ID (空ならエラー)。"""
+    if not use_id:
+        return person.name
+    if not person.subject_id.strip():
+        raise ValueError("ID が空です (レポートの名前を「ID」にしているので、ID が必要です)")
+    return person.subject_id.strip()
+
+
 def make_feedback(raw: RawFile, person: Person, template: Template, correction: bool = True,
-                  output_dir: Path | None = None, result: dict | None = None) -> Path:
+                  output_dir: Path | None = None, result: dict | None = None, use_id: bool = False) -> Path:
     """生データからフィードバック PDF を作り、PDF のパスを返す。
 
     result を渡すと、有効なデータがあったか (has_data) を入れて返す。
+    use_id なら、レポートには氏名の代わりに ID を印字する (ファイル名は氏名のまま)。
     """
+    shown = report_name(person, use_id)   # 先に確かめて、CSV だけできて終わることが無いように
     measured = to_measured(raw)
     out = Path(output_dir) if output_dir else paths.output_dir() / f"{_safe(person.name)}_{raw.start:%Y%m%d}"
     csv_dir = out / "csv"
@@ -70,7 +81,7 @@ def make_feedback(raw: RawFile, person: Person, template: Template, correction: 
 
     pdf = out / f"{_safe(person.name)}.pdf"
     age = calc_age(person.birth, pd.to_datetime(summary_df["日付"]).min().date())
-    data = build_feedback_data(summary_df, person.name, age)
+    data = build_feedback_data(summary_df, shown, age)
     render_pdf(template, data, pdf, paths.default_font())
     if result is not None:
         result["has_data"] = data.has_data

@@ -36,6 +36,21 @@ jobs:
       - name: ビルド
         run: pyinstaller --noconfirm FeedbackApp.spec
 
+      - name: ビルドしたアプリの確かめ (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\FeedbackApp.exe -ArgumentList '--self-check', "$env:RUNNER_TEMP\selfcheck" -Wait -PassThru
+          Get-Content "$env:RUNNER_TEMP\selfcheck\self-check.txt" -Encoding utf8
+          exit $p.ExitCode
+
+      - name: ビルドしたアプリの確かめ (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          dist/FeedbackApp.app/Contents/MacOS/FeedbackApp --self-check "$RUNNER_TEMP/selfcheck"; code=$?
+          cat "$RUNNER_TEMP/selfcheck/self-check.txt"
+          exit $code
+
       - name: Mac の .app を zip にまとめる
         if: runner.os == 'macOS'
         run: ditto -c -k --keepParent dist/FeedbackApp.app dist/FeedbackApp-mac.zip

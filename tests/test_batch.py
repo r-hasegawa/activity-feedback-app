@@ -199,3 +199,35 @@ def test_assign_unassigned_sensor_to_finished_person(out):
     with pytest.raises(Busy):
         s.assign("44440004", "2", overwrite=True)
     s.close()
+
+
+def test_report_name_and_missing_id(out):
+    from feedback_app import pipeline
+    from feedback_app.batch import PDF_FAILED
+    person = load_roster(_roster(out / "r.csv", ["1,山田 太郎,A001,1960/4/1,男性,165,60"]))[0].person
+    assert pipeline.report_name(person, False) == "山田 太郎" and pipeline.report_name(person, True) == "A001"
+    person.subject_id = " "
+    with pytest.raises(ValueError, match="ID が空"):
+        pipeline.report_name(person, True)
+
+    led = SensorLedger(out / "sensors.csv")
+    led.register("1", "11110001")
+    led.register("2", "11110002")
+    roster = _roster(out / "名簿.csv", ["1,山田 太郎,A001,1960/4/1,男性,165,60", "2,佐藤 花子,,1970/1/1,女性,150,48"])
+    tpl = load_template(paths.assets_dir() / "templates" / "sample")
+    made = []
+    s = BatchSession(roster, tpl, True, led, use_id=True, on_pdf=lambda n, pdf, fresh: made.append((n, fresh)))
+    assert s.missing_ids() == ["2"]
+    for serial in ("11110001", "11110002"):
+        assert s.should_extract(serial, 1)[0]
+        s.extracted(_raw(serial), 1)
+    _wait(s)
+    assert s.rows["1"].status in FINISHED and made == [("1", True)]           # 新しく抽出した分は「新しい」
+    assert s.rows["2"].status == ERROR and s.rows["2"].message.startswith(PDF_FAILED)
+
+    # 名前を「氏名」に戻して作り直すと、PDF だけ作れなかった人も作る (作り直しは「新しくない」)
+    assert s.remake_pdfs(tpl, True, use_id=False) == 2
+    _wait(s)
+    assert all(r.status in FINISHED for r in s.rows.values())
+    assert sorted(made[1:]) == [("1", False), ("2", False)]
+    s.close()

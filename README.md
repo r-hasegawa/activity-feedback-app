@@ -42,6 +42,16 @@ Excel の「CSV」でも「CSV UTF-8」でも読める。「空の名簿を保�
 センサをトレイに置くとシリアル番号を読み取る (数秒) ので、シールの管理番号を入力して Enter。
 対応表はアプリと同じフォルダの `sensors.csv` (センサ台帳。どの名簿でも共通) に保存する。
 
+### レポートの名前と印刷 (どのタブでも共通)
+- 名前: 「氏名」か「ID」を選ぶ。「ID」にすると、テンプレートの `{name}` の所に氏名の代わりに ID を印字する
+  (ファイル名や表は氏名のまま)。ID が空の人は PDF を作らずに知らせる
+- プリンタ・部数を選び、「作ったらすぐ印刷」にすると PDF ができるたびに印刷する
+  (まとめて作成では抽出が終わった順。「全員の PDF を作り直す」で作り直した分は印刷しない)。
+  まとめて作成では、表で選んだ人や完了した全員 (管理番号順) を後から印刷することもできる
+- 印刷の画面は出さない。用紙の大きさと向きは PDF に合わせ、印刷できる範囲に収まるように縮める。
+  カラー/白黒・両面などは、プリンタ側の既定値になる
+  (Mac は lp コマンド、Windows は PDF を画像にして Windows の印刷の仕組みで送る)
+
 ## レポートのテンプレート
 
 PDF の見た目は「テンプレート」で決まる。事業者ごとにテンプレートのフォルダを作り、画面の
@@ -117,7 +127,9 @@ venv/bin/python tools/preview_template.py templates/事業者名 --guides
 | `feedback_app/sensors.py` | センサ台帳 (管理番号 ↔ シリアル番号) |
 | `feedback_app/roster.py` | 名簿 (CSV) の読み込み |
 | `feedback_app/batch.py` | まとめて作成の進み具合と PDF 作成 |
+| `feedback_app/printing.py` | プリンタの一覧と印刷 (Mac / Windows) |
 | `feedback_app/gui.py` / `gui_multi.py` | 画面 (1人ずつ / まとめて作成・センサの登録) |
+| `feedback_app/selfcheck.py` | ビルドしたアプリの確かめ (`FeedbackApp --self-check フォルダ`。GitHub のビルドで使う) |
 | `tools/probe_tray.py` | USB 通信トレイの動作確認 |
 | `tools/probe_multi.py` | つながっている全トレイで同時に抽出する確認 |
 | `tools/download.py` | 画面なしで抽出だけ行う |

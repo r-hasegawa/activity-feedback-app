@@ -126,7 +126,7 @@ class BatchTab(ttk.Frame):
         tf = ttk.Frame(self)
         tf.pack(fill="both", expand=True, padx=8)
         cols = ("number", "name", "status", "detail")
-        self.tree = ttk.Treeview(tf, columns=cols, show="headings", height=12, selectmode="browse")
+        self.tree = ttk.Treeview(tf, columns=cols, show="headings", height=10, selectmode="extended")
         for c, text, w in zip(cols, ("管理番号", "氏名", "状態", "詳細"), (70, 140, 120, 420)):
             self.tree.heading(c, text=text)
             self.tree.column(c, width=w, stretch=(c == "detail"), anchor="center" if c == "number" else "w")
@@ -148,6 +148,13 @@ class BatchTab(ttk.Frame):
         self.b_pdf.pack(side="left", padx=4)
         ttk.Button(btns, text="PDF のフォルダを開く", command=self.open_folder).pack(side="right")
         ttk.Button(btns, text="全員の PDF を作り直す", command=self.remake_all).pack(side="right", padx=4)
+        pbtns = ttk.Frame(self)
+        pbtns.pack(fill="x", padx=8, pady=(0, 4))
+        ttk.Label(pbtns, text="印刷:").pack(side="left")
+        ttk.Button(pbtns, text="選んだ人を印刷", command=self.print_selected).pack(side="left", padx=4)
+        ttk.Button(pbtns, text="完了した全員を印刷 (管理番号順)", command=self.print_all).pack(side="left", padx=4)
+        ttk.Label(pbtns, text="表で Shift / ⌘(Ctrl) を押しながらクリックすると、何人も選べます",
+                  foreground="gray").pack(side="left", padx=8)
         ttk.Label(self, text="完了したトレイから活動量計を外し、次の活動量計を置いてください。"
                              "ダブルクリック: 完了した人は PDF を開く / 未割り当てのセンサは管理番号を入力",
                   foreground="gray").pack(anchor="w", padx=8, pady=(0, 6))
@@ -168,7 +175,9 @@ class BatchTab(ttk.Frame):
             return
         try:
             session = BatchSession(path, tpl, self.app.correction.get(), self.app.ledger,
-                                   on_change=lambda: self.app.events.put(("batch_changed", None)))
+                                   on_change=lambda: self.app.events.put(("batch_changed", None)),
+                                   use_id=self.app.use_id.get(),
+                                   on_pdf=lambda number, pdf, fresh: self.app.events.put(("batch_pdf", (pdf, fresh))))
         except RosterError as e:
             messagebox.showerror("名簿を読めません", str(e))
             return
@@ -188,6 +197,19 @@ class BatchTab(ttk.Frame):
         logging.info("名簿を開きました: %s (%d 人)", session.roster_path, len(session.rows))
         self.app.dispatcher.target = session if self.app.active_tab() == "batch" else self.app.dispatcher.target
         self.refresh()
+        self.warn_missing_ids()
+
+    def warn_missing_ids(self):
+        """名前を「ID」にしているのに、名簿で ID が空の人がいれば知らせる。"""
+        s = self.session
+        if not s or not self.app.use_id.get():
+            return
+        missing = sorted(s.missing_ids(), key=int)
+        if missing:
+            shown = "、".join(s.label(n) for n in missing[:10]) + (f" ほか {len(missing) - 10} 人" if len(missing) > 10 else "")
+            messagebox.showwarning("ID が空の人がいます", f"レポートの名前を「ID」にしていますが、名簿で ID が空の人が {len(missing)} 人います。\n"
+                                   f"{shown}\n\nこの人たちの PDF は作れません (「要対応」になります)。"
+                                   "名簿に ID を入れて開き直すか、名前を「氏名」にしてください。")
 
     def save_blank(self):
         path = filedialog.asksaveasfilename(title="空の名簿を保存", defaultextension=".csv", initialfile="名簿.csv",
@@ -204,7 +226,7 @@ class BatchTab(ttk.Frame):
         if self.session:
             tpl = self.app.current_template(quiet=True)
             if tpl:
-                self.session.set_options(tpl, self.app.correction.get())
+                self.session.set_options(tpl, self.app.correction.get(), self.app.use_id.get())
 
     # ------------------------------------------------------------ 表
 
@@ -249,8 +271,9 @@ class BatchTab(ttk.Frame):
                 self.tree.move(iid, "", index)
             else:
                 self.tree.insert("", index, iid=iid, values=values, tags=(tag,))
-        if selected and self.tree.exists(selected[0]):
-            self.tree.selection_set(selected[0])
+        keep = [iid for iid in selected if self.tree.exists(iid)]
+        if keep and tuple(keep) != self.tree.selection():
+            self.tree.selection_set(keep)
         text = f"完了 {c['done']} / {c['total']} 人"
         if c["reading"]:
             text += f"   抽出・作成中 {c['reading']}"
@@ -323,6 +346,31 @@ class BatchTab(ttk.Frame):
         s.redo(number)
         self.refresh()
 
+    def print_selected(self):
+        s = self.session
+        if not s:
+            return
+        numbers = [iid[2:] for iid in self.tree.selection() if iid.startswith("r:")]
+        pdfs = _finished_pdfs(s, numbers)
+        if not pdfs:
+            messagebox.showinfo("確認", "表で、完了した人を選んでください。")
+            return
+        if len(pdfs) < len(numbers):
+            self.app.log(f"選んだ {len(numbers)} 人のうち、完了していない {len(numbers) - len(pdfs)} 人は印刷しません")
+        self.app.print_pdfs(pdfs)
+
+    def print_all(self):
+        s = self.session
+        if not s:
+            return
+        pdfs = _finished_pdfs(s, list(s.rows))
+        if not pdfs:
+            messagebox.showinfo("確認", "完了した人がまだいません。")
+            return
+        if messagebox.askyesno("確認", f"完了した {len(pdfs)} 人分を、管理番号順に印刷しますか？\n"
+                                     f"プリンタ: {self.app.printer.get() or '(未選択)'}  /  {self.app.copies_count()} 部ずつ"):
+            self.app.print_pdfs(pdfs)
+
     def open_selected_pdf(self):
         iid, s = self._selected(), self.session
         if s and iid and iid.startswith("r:"):
@@ -340,8 +388,10 @@ class BatchTab(ttk.Frame):
         tpl = self.app.current_template()
         if not s or not tpl:
             return
-        if messagebox.askyesno("確認", f"完了した人の PDF を、テンプレート「{tpl.name}」で作り直しますか？"):
-            n = s.remake_pdfs(tpl, self.app.correction.get())
+        name = "ID" if self.app.use_id.get() else "氏名"
+        if messagebox.askyesno("確認", f"完了した人の PDF を、テンプレート「{tpl.name}」・名前は{name}で作り直しますか？\n"
+                                     "(PDF だけ作れなかった人も作り直します。作り直した PDF は自動では印刷しません)"):
+            n = s.remake_pdfs(tpl, self.app.correction.get(), self.app.use_id.get())
             self.app.log(f"{n} 人分の PDF を作り直します")
 
 
@@ -385,6 +435,11 @@ def ask_mismatches(parent, roster_name: str, mismatches: list[Mismatch]) -> bool
     win.grab_set()
     win.wait_window()
     return answer["ok"]
+
+
+def _finished_pdfs(session, numbers) -> list:
+    rows = [session.rows[n] for n in sorted(numbers, key=int)]
+    return [r.pdf for r in rows if r.status in FINISHED and r.pdf]
 
 
 # ====================================================================== センサの登録
