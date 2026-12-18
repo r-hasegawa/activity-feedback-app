@@ -96,6 +96,8 @@ class TrayWatcher(threading.Thread):
                                                      "まだなら置き直してください。")
                     elif status is None and not device.Tray.find_path(self.path):
                         raise                                # トレイが外された
+                    elif done_serial is not None and status != 0xD1:
+                        pass    # 抽出が済んだ直後の活動量計は、しばらく応答が乱れる。「取り外してください」のままにする
                     else:
                         self._state("error", str(e))
                         if status == 0xD1:

@@ -315,3 +315,112 @@ def test_same_tray_keeps_number_after_replug(fake):
         assert mgr2.watchers[b"B"].tray_no == 1
     finally:
         mgr2.stop()
+
+
+def test_remove_message_stays_while_meter_replies_badly_after_extraction(fake):
+    """抽出が済んだ直後に活動量計の応答が乱れても (応答なし・壊れた応答)、「取り外してください」のまま。"""
+    class Handler:
+        def should_extract(self, serial, tray_no):
+            return True, ""
+
+        def extracted(self, raw, tray_no):
+            return "抽出完了。取り外してください"
+
+        def failed(self, serial, tray_no, message):
+            pass
+
+    class Garbled(FakeTray):
+        done = False
+
+        def transceive(self, command, retry=5, wait=None):
+            if command == device.CMD_END:
+                Garbled.done = True
+            elif command == device.CMD_SETUP and Garbled.done and self.slots.get(self.path):
+                self.last_status = None
+                raise device.DeviceError("応答が壊れています (08 8F 00 00 00 00 64 E3)")
+            return super().transceive(command, retry)
+
+    FakeTray.slots[b"A"] = FakeMeter("24040001", days=1)
+    states = []
+    w = tray_watch.TrayWatcher(1, b"A", Handler(), lambda no, st, msg, pr: states.append((st, msg)))
+    tray_cls = device.Tray
+    device.Tray = Garbled
+    try:
+        w.start()
+        _until(lambda: Garbled.done, 30)
+        time.sleep(0.6)
+        assert states[-1][0] == "remove" and "取り外して" in states[-1][1]
+        FakeTray.slots[b"A"] = None                     # 外すと空になる
+        _until(lambda: states[-1][0] == "empty", 10)
+    finally:
+        w.stop()
+        w.join(5)
+        device.Tray = tray_cls
+
+
+def test_warns_when_latest_records_vanish_after_failed_read(fake):
+    """途中で止まった活動量計 (電池切れ間近) は、やり直すと最新の日の記録が 0 に戻る。気づけるように知らせる。"""
+    class Shrinking(FakeMeter):
+        pos = 100                                   # 今日の 5 分のコマ数
+
+        def info_frame(self):
+            f = bytearray(super().info_frame())
+            f[12], f[13] = self.pos % 256, self.pos // 256
+            return bytes(f)
+
+    meter = Shrinking("21050999", days=1)
+    FakeTray.slots[b"A"] = meter
+    tray = FakeTray()
+    tray.open(b"A")
+    first = device.read_after_setup(tray, meter.serial)
+    assert first.warning == "" and len(first.days) == 2
+    again = device.read_after_setup(tray, meter.serial)        # 同じなら知らせない
+    assert again.warning == ""
+    meter.pos = 0                                              # 途中で止まって、今日の分が 0 に戻った
+    raw = device.read_after_setup(tray, meter.serial)
+    assert len(raw.days) == 1 and "06/02 10:00 〜 06/02 18:20" in raw.warning and "電池" in raw.warning
+
+
+def test_overwrite_mode_reads_days_from_oldest_slot_around_the_ring(fake):
+    """「45 日を過ぎたら古い順に消して続ける」で一周したら、いちばん古い日の置き場から順に読む (44 の次は 0)。"""
+    class Wrapped(FakeMeter):
+        first, today, pos = 40, 2, 12           # 置き場 40〜44, 0, 1, 2 (今日は 1 時間分)
+
+        def info_frame(self):
+            f = bytearray(super().info_frame())
+            f[6], f[7] = self.first, 0
+            f[10], f[11] = self.today, 0
+            f[12], f[13] = self.pos, 0
+            return bytes(f)
+
+    class SlotTray(FakeTray):
+        reads = []
+
+        def transceive(self, command, retry=5, wait=None):
+            frame = super().transceive(command, retry, wait)
+            address = (command[2] << 16) | (command[3] << 8) | command[4]
+            if command[1] == 0x01 and address >= device.DATA_ADDRESS:
+                SlotTray.reads.append((address, command[5]))
+                slot = (address - device.DATA_ADDRESS) // DAY_BYTES
+                return frame[:6] + bytes([slot]) * command[5] + frame[6 + command[5]:]
+            return frame
+
+    meter = Wrapped("21050998")
+    FakeTray.slots[b"A"] = meter
+    tray = SlotTray()
+    tray.open(b"A")
+    info = device.read_info(tray)
+    assert info.data_days == 8 and info.end == datetime(2026, 6, 8, 11, 0)
+    raw = device.read_after_setup(tray, meter.serial)
+    assert [d[0] for d in raw.days] == [40, 41, 42, 43, 44, 0, 1, 2]
+    assert all(len(set(d)) == 1 for d in raw.days) and raw.end == datetime(2026, 6, 8, 11, 0)
+    assert all(size <= device.READ_CHUNK for _, size in SlotTray.reads)
+
+    # 一周していなければ、今までどおり置き場 0 から続けて読む (読むアドレスも同じ)
+    meter.first, meter.today, meter.pos = 0, 2, 12
+    SlotTray.reads = []
+    raw = device.read_after_setup(tray, meter.serial)
+    assert [d[0] for d in raw.days] == [0, 1, 2] and raw.end == datetime(2026, 6, 3, 11, 0)
+    spans = sorted(SlotTray.reads)
+    assert spans[0][0] == device.DATA_ADDRESS and all(a + n == b for (a, n), (b, _) in zip(spans, spans[1:]))
+    assert spans[-1][0] + spans[-1][1] == device.DATA_ADDRESS + 3 * DAY_BYTES

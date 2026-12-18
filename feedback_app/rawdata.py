@@ -32,6 +32,7 @@ class RawFile:
     end: datetime
     collected: datetime
     days: list[bytes]  # 1日 11008 バイト
+    warning: str = ""  # 抽出のときに気づいたこと (ファイルには残さない)
 
     @property
     def file_name(self) -> str:

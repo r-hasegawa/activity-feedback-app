@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 import time
 from collections import deque
 from datetime import datetime, timedelta
@@ -25,7 +26,8 @@ VENDOR_ID = 0x0590
 PRODUCT_ID = 0x0094
 REPORT_SIZE = 63         # レポートID を除いたレポートの長さ (記述子の Report Count 0x3F。ID 込みで 64 バイト)
 READ_CHUNK = 54          # 1 回の読み出しの最大 (これより大きいと 64 バイトのレポートに入らない。108 は実機で 0x6D エラー)
-DATA_ADDRESS = 0x1000    # 計測データの先頭アドレス
+DATA_ADDRESS = 0x1000    # 計測データの先頭アドレス (1 日分ずつ 45 日分の置き場がある)
+RING_DAYS = 45           # 日の置き場の数。「45 日を過ぎたら古い順に消して続ける」では、置き場を回して使う
 INFO_ADDRESS = 0x0850    # 計測開始日時などの情報
 RESPONSE_TIMEOUT_MS = 2000
 RETRY = 5
@@ -404,18 +406,33 @@ class MeterInfo:
         return self.start is not None and self.data_days > 0
 
 
-def read_info(tray: "Tray") -> MeterInfo:
-    """計測開始日時と日数を読む (準備命令のあとに使う。中身は変えない)。"""
-    res = _require(tray.transceive(cmd_read(INFO_ADDRESS, 0x20)), 29)
+def _parse_info(res: bytes) -> tuple[datetime | None, datetime | None, int, int]:
+    """計測の情報 (INFO_ADDRESS から 0x20 バイト) を読み解く。(開始, 終わり, 日数, いちばん古い日の置き場) を返す。
+
+    中身 (応答の 6 バイト目から、2 バイトずつ下位が先):
+      いちばん古い日の置き場 / その日の 5 分のコマ / 今日の置き場 / 今日の 5 分のコマ / … / 計測開始日時 (16 バイト目から)
+    置き場は 0〜44 を回して使うので、今日の置き場がいちばん古い日より小さければ一周している。
+    計測開始日時は、いちばん古い日の始まり。今日のコマが 0 なら、今日の分はまだ無い。
+    """
     year = res[23] * 256 + res[22]
     try:
         start = datetime(year, res[24], res[25], res[26], res[27], res[28])
     except ValueError:
-        return MeterInfo(None, None, 0)
-    full_days = res[11] * 256 + res[10]
+        return None, None, 0, 0
+    first_slot = res[7] * 256 + res[6]
+    today_slot = res[11] * 256 + res[10]
     pos5min = res[13] * 256 + res[12]
+    if first_slot >= RING_DAYS or today_slot >= RING_DAYS:
+        raise DeviceError(f"活動量計の記録の位置が読み取れません ({first_slot}, {today_slot})")
+    full_days = (today_slot - first_slot) % RING_DAYS
     end = start + timedelta(days=full_days, minutes=5 * pos5min)
-    return MeterInfo(start, end, full_days + (1 if pos5min > 0 else 0))
+    return start, end, full_days + (1 if pos5min > 0 else 0), first_slot
+
+
+def read_info(tray: "Tray") -> MeterInfo:
+    """計測開始日時と日数を読む (準備命令のあとに使う。中身は変えない)。"""
+    start, end, data_days, _ = _parse_info(_require(tray.transceive(cmd_read(INFO_ADDRESS, 0x20)), 29))
+    return MeterInfo(start, end, data_days)
 
 
 def wait_for_safe_time(now: Callable[[], datetime] = datetime.now, on_wait: Callable[[int], None] | None = None,
@@ -444,40 +461,56 @@ def start_measurement(tray: "Tray", memory_type: int, now: datetime | None = Non
     return now
 
 
+_seen_end: dict[tuple[str, datetime], datetime] = {}   # (シリアル番号, 計測開始) → このアプリで読んだ最も新しい終わり
+_seen_lock = threading.Lock()
+
+
+def _check_shrunk(serial: str, start: datetime, end: datetime) -> str:
+    """前に読んだときより記録の終わりが早くなっていたら、その知らせを返す。
+
+    電池が少ない活動量計は、読み込みの途中で止まることがある。止まったあとは、最新の日 (前日の計測開始時刻から)
+    の記録が 0 に戻ってしまう。アプリでは取り戻せないので、気づけるように知らせる。
+    """
+    with _seen_lock:
+        before = _seen_end.get((serial, start))
+        if before is None or end > before:
+            _seen_end[(serial, start)] = end
+        if before is None or end >= before:
+            return ""
+    return (f"センサ {serial}: {end:%m/%d %H:%M} 〜 {before:%m/%d %H:%M} の記録が活動量計に残っていません "
+            f"(読み込みの途中で活動量計が止まったため。電池が少ないおそれがあります)")
+
+
 def read_after_setup(tray: "Tray", serial: str,
                      on_progress: Callable[[int, int], None] | None = None,
                      on_info: Callable[[str, datetime, datetime], None] | None = None) -> RawFile:
     """準備命令が通ったあとの活動量計から、計測データを最後まで読んで通信を終える。"""
     # 計測開始日時・日数
-    res = _require(tray.transceive(cmd_read(INFO_ADDRESS, 0x20)), 29)
-    year = res[23] * 256 + res[22]
-    try:
-        start = datetime(year, res[24], res[25], res[26], res[27], res[28])
-    except ValueError as e:
-        raise DeviceError("活動量計に計測データがないか、計測開始日時が読み取れません。") from e
-    full_days = res[11] * 256 + res[10]
-    pos5min = res[13] * 256 + res[12]
-    end = start + timedelta(days=full_days, minutes=5 * pos5min)
-    data_days = full_days + (1 if pos5min > 0 else 0)
+    start, end, data_days, first_slot = _parse_info(_require(tray.transceive(cmd_read(INFO_ADDRESS, 0x20)), 29))
+    if start is None:
+        raise DeviceError("活動量計に計測データがないか、計測開始日時が読み取れません。")
     if data_days <= 0:
         raise DeviceError("活動量計に計測データがありません。")
     log.info("活動量計 %s: %s 〜 %s (%d 日分)", serial, start, end, data_days)
+    warning = _check_shrunk(serial, start, end)
+    if warning:
+        log.warning("%s", warning)
     if on_info:
         on_info(serial, start, end)
 
-    # 計測データ
+    # 計測データ (いちばん古い日の置き場から 1 日分ずつ。最後の置き場の次は最初の置き場)
     total = data_days * DAY_BYTES
     memory = bytearray()
-    address = DATA_ADDRESS
-    while len(memory) < total:
-        size = min(READ_CHUNK, total - len(memory))
-        res = _require(tray.transceive(cmd_read(address, size), wait=0), 6 + size)
-        memory += res[6:6 + size]
-        address += size
-        if on_progress:
-            on_progress(len(memory), total)
+    for day in range(data_days):
+        address = DATA_ADDRESS + (first_slot + day) % RING_DAYS * DAY_BYTES
+        for offset in range(0, DAY_BYTES, READ_CHUNK):
+            size = min(READ_CHUNK, DAY_BYTES - offset)
+            res = _require(tray.transceive(cmd_read(address + offset, size), wait=0), 6 + size)
+            memory += res[6:6 + size]
+            if on_progress:
+                on_progress(len(memory), total)
 
     tray.transceive(CMD_END)
     log.info("抽出完了: %s %d バイト", serial, total)
     days = [bytes(memory[i:i + DAY_BYTES]) for i in range(0, total, DAY_BYTES)]
-    return RawFile(serial, start, end, datetime.now().replace(microsecond=0), days)
+    return RawFile(serial, start, end, datetime.now().replace(microsecond=0), days, warning)

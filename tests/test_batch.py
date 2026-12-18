@@ -231,3 +231,27 @@ def test_report_name_and_missing_id(out):
     assert all(r.status in FINISHED for r in s.rows.values())
     assert sorted(made[1:]) == [("1", False), ("2", False)]
     s.close()
+
+
+
+def test_vanished_records_note_stays_after_pdf(out):
+    """記録の一部が欠けていたという知らせは、PDF ができたあとも表に残る。"""
+    led = SensorLedger(out / "sensors.csv")
+    led.register("1", "11110001")
+    roster = _roster(out / "名簿.csv", ["1,山田 太郎,,1960/4/1,男性,165,60"])
+    s = BatchSession(roster, load_template(paths.assets_dir() / "templates" / "sample"), True, led)
+    try:
+        raw = _raw("11110001")
+        raw.warning = "センサ 11110001: 06/03 10:00 〜 06/04 08:00 の記録が活動量計に残っていません"
+        assert s.should_extract("11110001", 1)[0]
+        assert "欠けています" in s.extracted(raw, 1)
+        _wait(s)
+        row = s.rows["1"]
+        assert row.status in FINISHED and "残っていません" in row.message
+    finally:
+        s.close()
+    again = BatchSession(roster, load_template(paths.assets_dir() / "templates" / "sample"), True, led)
+    try:
+        assert "残っていません" in again.rows["1"].message and "残っていません" in again.rows["1"].note
+    finally:
+        again.close()

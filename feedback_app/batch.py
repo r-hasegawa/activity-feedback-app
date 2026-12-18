@@ -42,7 +42,7 @@ ERROR = "要対応"
 FINISHED = (DONE, NO_DATA)
 STATE_FILE = "進行状況.json"
 PDF_FAILED = "PDF を作れませんでした"   # この言葉で始まる「要対応」は、抽出済みで PDF だけ作り直せばよい
-SAVED_KEYS = ("name", "birth", "status", "serial", "message", "raw_file", "pdf")
+SAVED_KEYS = ("name", "birth", "status", "serial", "message", "raw_file", "pdf", "note")
 
 
 class AlreadyDone(Exception):
@@ -66,6 +66,7 @@ class Row:
     pdf: str = ""
     tray: int = 0
     redo: bool = False
+    note: str = ""         # 抽出のときに気づいたこと (記録の一部が活動量計に残っていなかったなど)
 
 
 @dataclass
@@ -77,6 +78,7 @@ class Unassigned:
     status: str = READING
     message: str = ""
     progress: float = 0.0
+    note: str = ""
     tray: int = 0
 
 
@@ -146,7 +148,7 @@ class BatchSession:
                     (saved_birth is not None and saved_birth != row.birth):
                 self.mismatches.append(Mismatch(number, saved_name or "", saved_birth or "", row.name, row.birth))
                 continue  # 別の人の記録は引き継がない
-            for k in ("status", "serial", "message", "raw_file", "pdf"):
+            for k in ("status", "serial", "message", "raw_file", "pdf", "note"):
                 setattr(row, k, saved.get(k, getattr(row, k)))
             if row.status == READING:                     # 抽出の途中で閉じた
                 row.status, row.message = PENDING, "前回、抽出の途中で終了しました。もう一度置いてください。"
@@ -154,7 +156,8 @@ class BatchSession:
                 self._jobs.put((number, False))
         for serial, saved in state.get("unassigned", {}).items():
             if saved.get("raw_file"):
-                u = Unassigned(serial, saved["raw_file"], saved.get("number", ""), saved.get("status", ""), saved.get("message", ""))
+                u = Unassigned(serial, saved["raw_file"], saved.get("number", ""), saved.get("status", ""), saved.get("message", ""),
+                               note=saved.get("note", ""))
                 self.unassigned[serial] = u
         self._rematch_unassigned()
 
@@ -239,16 +242,21 @@ class BatchSession:
         with self.lock:
             row = self._row_for_serial(raw.serial)
             if row:
-                row.raw_file, row.status, row.message, row.progress = str(raw_file), MAKING, "", 1.0
+                row.raw_file, row.status, row.message, row.progress = str(raw_file), MAKING, raw.warning, 1.0
+                row.note = raw.warning
                 self._jobs.put((row.number, True))
                 msg = f"{self.label(row.number)} さん 抽出完了。取り外してください"
+                if raw.warning:
+                    msg += " (最新の記録の一部が欠けています。一覧を確認してください)"
             else:
                 u = self.unassigned[raw.serial]
-                u.raw_file, u.progress = str(raw_file), 1.0
+                u.raw_file, u.progress, u.note = str(raw_file), 1.0, raw.warning
                 if u.number:
                     u.status, u.message = ERROR, f"管理番号 {u.number} は名簿にありません"
                 else:
                     u.status, u.message = ERROR, "未登録のセンサです。管理番号を入力してください"
+                if raw.warning:
+                    u.message += "。" + raw.warning
                 msg = f"センサ {raw.serial} 抽出完了 ({u.message})。取り外してください"
             self._changed()
             return msg
@@ -297,7 +305,8 @@ class BatchSession:
             number = self.ledger.number_of(serial)
             row = self.rows.get(number) if number else None
             if row and (row.status not in FINISHED or row.redo):
-                row.serial, row.raw_file, row.status, row.message, row.redo = serial, u.raw_file, MAKING, "", False
+                row.serial, row.raw_file, row.status, row.message, row.redo = serial, u.raw_file, MAKING, u.note, False
+                row.note = u.note
                 del self.unassigned[serial]
                 self._jobs.put((row.number, True))
             elif number and not row:
@@ -369,7 +378,8 @@ class BatchSession:
                 with self.lock:
                     row.pdf = str(copy)
                     row.status = DONE if result.get("has_data") else NO_DATA
-                    row.message = "" if result.get("has_data") else "装着400分以上の日がないため、データなしのページを作りました"
+                    base = "" if result.get("has_data") else "装着400分以上の日がないため、データなしのページを作りました"
+                    row.message = "。".join(m for m in (base, row.note) if m)
                 log.info("PDF 作成: %s", copy)
                 made = copy
             except Exception as e:

@@ -558,6 +558,8 @@ class App:
         )
         saved = raw.save(pipeline.raw_dir())
         self.events.put(("log", f"生データを保存しました: {saved.name}"))
+        if raw.warning:
+            self.events.put(("warning", raw.warning))
         self._make(person, raw, tpl, use_id)
 
     def _file_task(self, person, path, tpl, use_id):
@@ -587,6 +589,9 @@ class App:
                     self.status.set("失敗しました")
                     self._log("× " + value.replace("\n", " "))
                     messagebox.showerror("失敗しました", value)
+                elif kind == "warning":
+                    self._log("⚠ " + value)
+                    messagebox.showwarning("記録の一部が欠けています", value + "\n\nPDF はこのまま作ります。")
                 elif kind == "done":
                     self.status.set("完了しました")
                     self._log(f"PDF を作成しました: {value}")
