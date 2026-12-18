@@ -1,11 +1,18 @@
 # アプリのビルド (Windows .exe / Mac .app)
 # GitHub の Actions タブ → 「アプリのビルド」→ Run workflow で実行し、
 # 完了した実行ページの Artifacts からダウンロードする。
+# 「Releases に置く版」に v1.0.0 のような版を入れて実行すると、Releases にも置く
+# (ログインなしで https://github.com/<リポジトリ>/releases/latest からダウンロードできる)。
 # 本物の背景画像はリポジトリに無いので、仮の背景画像入りでできる (README の「背景画像」を参照)。
 name: アプリのビルド
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Releases に置く版 (例 v1.0.0)。空なら Artifacts だけ"
+        required: false
+        default: ""
 
 jobs:
   build:
@@ -70,3 +77,35 @@ jobs:
           name: ${{ matrix.artifact }}
           path: dist/FeedbackApp-mac.zip
           if-no-files-found: error
+
+  release:
+    # 版を入れたときだけ。Windows と Mac の両方のビルドが成功してから置く
+    if: inputs.version != ''
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+
+      - name: Releases に置く
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          # ファイル名は版によらず同じにする (releases/latest/download/<名前> でいつも最新を取れる)
+          cp dist/FeedbackApp-windows/FeedbackApp.exe FeedbackApp-windows.exe
+          cp dist/FeedbackApp-mac/FeedbackApp-mac.zip FeedbackApp-mac.zip
+          cat > notes.md <<'NOTES'
+          ## ダウンロード
+          - Windows: **FeedbackApp-windows.exe** (初回は「Windows によって PC が保護されました」→「詳細情報」→「実行」)
+          - Mac: **FeedbackApp-mac.zip** (展開して FeedbackApp を右クリック →「開く」)
+
+          専用のフォルダを作って、その中に置いてください。設定・センサ台帳・出力 (output) はアプリと同じフォルダにできます。
+          事業者のテンプレートは、同じフォルダの templates に入れます。
+          NOTES
+          gh release create "$VERSION" FeedbackApp-windows.exe FeedbackApp-mac.zip \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" \
+            --notes-file notes.md --generate-notes

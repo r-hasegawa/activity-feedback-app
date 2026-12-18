@@ -151,6 +151,11 @@ venv/bin/pyinstaller --noconfirm FeedbackApp.spec   # Mac → dist/FeedbackApp.a
 ```
 
 GitHub でも作れる: Actions タブ →「アプリのビルド」→ Run workflow。終わった実行のページの Artifacts から
-`FeedbackApp-windows` (.exe) と `FeedbackApp-mac` (.app の zip) をダウンロードする。
+`FeedbackApp-windows` (.exe) と `FeedbackApp-mac` (.app の zip) をダウンロードする (ログインが必要・90日で消える)。
+
+Run workflow のときに「Releases に置く版」へ `v1.0.0` のような版を入れると、Windows と Mac の両方が
+できてから Releases にも置く。こちらはログインなしでダウンロードでき、消えない。いつも最新を取れる URL:
+- Windows: `https://github.com/r-hasegawa/activity-feedback-app/releases/latest/download/FeedbackApp-windows.exe`
+- Mac: `https://github.com/r-hasegawa/activity-feedback-app/releases/latest/download/FeedbackApp-mac.zip`
 アプリに入っているのは見本のテンプレートだけなので、配るときはアプリと同じフォルダに
 `templates/` を作って、事業者のテンプレートのフォルダを入れる。
