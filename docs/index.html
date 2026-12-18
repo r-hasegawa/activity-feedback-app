@@ -62,6 +62,7 @@ textarea { width: 100%; min-height: 90px; resize: vertical; font-family: inherit
 .layer-list li { padding: 4px 6px; border-radius: 4px; cursor: pointer; display: flex; gap: 6px; align-items: center; }
 .layer-list li:hover { background: var(--accent-soft); }
 .layer-list li.hidden-case { opacity: .45; }
+.layer-list li.sel { background: var(--accent-soft); font-weight: bold; }
 .layer-list .kind { color: var(--muted); font-size: 11px; min-width: 34px; }
 .btns { display: flex; gap: 4px; flex-wrap: wrap; margin: 6px 0; }
 .btns button { padding: 3px 7px; font-size: 12px; }
@@ -189,7 +190,11 @@ kbd { background: #eee; border: 1px solid #ccc; border-radius: 3px; padding: 0 4
     <li>「保存 (zip)」で保存します。zip をアプリと同じフォルダの <b>templates</b> に入れると、
         アプリの「レポートのテンプレート」に出てきます。アプリの「試し刷り」で、すべての場合の PDF を確認してください。</li>
   </ol>
-  <p class="hint">キー操作: <kbd>Delete</kbd> 削除 / <kbd>⌘/Ctrl</kbd>+<kbd>D</kbd> 複製 / <kbd>⌘/Ctrl</kbd>+<kbd>Z</kbd> 取り消し /
+  <p class="hint">複数選ぶ: <kbd>Shift</kbd> を押しながらクリック (部品の一覧でも同じ) / <kbd>⌘/Ctrl</kbd>+<kbd>A</kbd> すべて選ぶ。
+     選んだ部品はまとめて動かしたり、右の欄で揃えたりできます。</p>
+  <p class="hint">キー操作: <kbd>Delete</kbd> 削除 / <kbd>⌘/Ctrl</kbd>+<kbd>C</kbd> コピー / <kbd>⌘/Ctrl</kbd>+<kbd>X</kbd> 切り取り /
+     <kbd>⌘/Ctrl</kbd>+<kbd>V</kbd> 貼り付け (データなしのページや別のテンプレートにも貼れます) /
+     <kbd>⌘/Ctrl</kbd>+<kbd>D</kbd> 複製 / <kbd>⌘/Ctrl</kbd>+<kbd>Z</kbd> 取り消し /
      <kbd>Alt</kbd> を押しながら動かすと吸い付きなし</p>
   <p class="hint">画像やテンプレートはこのパソコンの中だけで扱い、どこにも送信しません。</p>
   <div style="text-align:right"><button onclick="helpDlg.close()">閉じる</button></div>
@@ -249,7 +254,9 @@ let assets = new Map();        // "images/logo.png" → {blob, url}
 let fontAsset = null;          // {path, blob, family}
 let pageKind = "report";
 let caseId = "all";
-let selectedId = null;
+let selectedId = null;            // 右の欄に出す部品 (最後に選んだもの)
+let selection = new Set();       // 選んでいる部品すべて (Shift で足す)
+let clipboard = null;            // コピーした部品 {page, items, blobs, pastes}
 let zoom = 1;                  // 1 = 1mm あたり 3px
 let undoStack = [], redoStack = [];
 let dirty = false;
@@ -279,6 +286,20 @@ function paperOf(kind) {
 
 const elements = () => tpl.pages[pageKind].elements;
 const findEl = (id) => elements().find((e) => e._id === id);
+const selectedEls = () => elements().filter((e) => selection.has(e._id));
+
+function selectOnly(id) { selection = new Set(id ? [id] : []); selectedId = id || null; }
+function selectMany(ids) { selection = new Set(ids); selectedId = ids.length ? ids[ids.length - 1] : null; }
+function toggleSelect(id) {
+  if (selection.has(id)) {
+    selection.delete(id);
+    if (selectedId === id) selectedId = [...selection].pop() || null;
+  } else { selection.add(id); selectedId = id; }
+}
+function pruneSelection(alsoHidden = false) { // 無くなった (見えなくなった) 部品を選択から外す
+  const keep = [...selection].filter((id) => { const e = findEl(id); return e && (!alsoHidden || visible(e)); });
+  selectMany(keep.includes(selectedId) ? [...keep.filter((id) => id !== selectedId), selectedId] : keep);
+}
 const currentCase = () => CASES.find((c) => c.id === caseId);
 
 function flagsNow() {
@@ -316,14 +337,14 @@ function undo() {
   if (!undoStack.length) return;
   redoStack.push(snapshot());
   tpl = JSON.parse(undoStack.pop());
-  if (selectedId && !findEl(selectedId)) selectedId = null;
+  pruneSelection();
   refreshAll();
 }
 function redo() {
   if (!redoStack.length) return;
   undoStack.push(snapshot());
   tpl = JSON.parse(redoStack.pop());
-  if (selectedId && !findEl(selectedId)) selectedId = null;
+  pruneSelection();
   refreshAll();
 }
 function updateUndoButtons() { $("btnUndo").disabled = !undoStack.length; $("btnRedo").disabled = !redoStack.length; }
@@ -513,11 +534,13 @@ function drawChartMock(g, el) {
 function drawSelection() {
   const old = svg.querySelector("#sel");
   if (old) old.remove();
-  const el = selectedId && findEl(selectedId);
-  if (!el || !visible(el)) return;
+  const els = selectedEls().filter(visible);
+  if (!els.length) return;
   const g = el$("g", { id: "sel" }, svg);
   const s = 1 / (PX_PER_MM * zoom); // 1px を mm で
-  el$("rect", { x: el.x, y: el.y, width: el.w, height: el.h, fill: "none", stroke: "#2563eb", "stroke-width": 1.5 * s, "pointer-events": "none" }, g);
+  for (const e of els) el$("rect", { x: e.x, y: e.y, width: e.w, height: e.h, fill: "none", stroke: "#2563eb", "stroke-width": 1.5 * s, "pointer-events": "none" }, g);
+  if (els.length > 1) return; // 大きさを変える □ は 1つだけ選んだとき
+  const el = els[0];
   const hs = 8 * s;
   for (const [dir, hx, hy] of handlePoints(el)) {
     el$("rect", { x: hx - hs / 2, y: hy - hs / 2, width: hs, height: hs, fill: "#fff", stroke: "#2563eb",
@@ -543,18 +566,25 @@ const r1 = (v) => Math.round(v * 10) / 10;
 svg.addEventListener("pointerdown", (e) => {
   const p = toMm(e);
   const handle = e.target.getAttribute("data-handle");
+  const adding = e.shiftKey || e.metaKey || e.ctrlKey;
   if (handle) {
     const el = findEl(selectedId);
     drag = { mode: "resize", dir: handle, start: p, orig: { ...el }, el, pushed: false };
   } else {
     const id = +e.target.getAttribute("data-id");
     if (id) {
-      selectedId = id;
-      const el = findEl(id);
-      drag = { mode: "move", start: p, orig: { ...el }, el, pushed: false };
+      let narrowTo = null;
+      if (adding) toggleSelect(id);              // Shift (⌘/Ctrl) で足す・外す
+      else if (selection.has(id)) { selectedId = id; narrowTo = id; } // つかめばまとめて動かす。動かさずに離せばその1つだけ選ぶ
+      else selectOnly(id);
+      if (selection.has(id)) {
+        const el = findEl(id);
+        drag = { mode: "move", start: p, orig: { ...el }, el, pushed: false, narrowTo,
+                 origs: selectedEls().map((x) => ({ id: x._id, x: x.x, y: x.y })) };
+      }
       renderProps(); drawSelection(); renderLayers();
-    } else {
-      selectedId = null;
+    } else if (!adding) {
+      selectOnly(null);
       renderProps(); drawSelection();
     }
   }
@@ -570,18 +600,21 @@ svg.addEventListener("pointermove", (e) => {
     if (Math.abs(dx) + Math.abs(dy) < 0.3) return;
     pushUndo(); drag.pushed = true;
     drag.el = findEl(drag.el._id);
+    if (drag.origs) drag.origs = drag.origs.map((o) => ({ ...o, el: findEl(o.id) }));
   }
   const el = drag.el, o = drag.orig;
   const snapOn = $("chkSnap").checked && !e.altKey;
   const guides = [];
   if (drag.mode === "move") {
-    let nx = o.x + dx, ny = o.y + dy;
+    // 選んだ部品全体を囲む枠で吸い付かせ、同じだけずらす
+    const b = bounds(drag.origs);
+    let nx = b.x + dx, ny = b.y + dy;
     if (snapOn) {
-      const sx = snapValue([nx, nx + o.w / 2, nx + o.w], targetsX(el)), sy = snapValue([ny, ny + o.h / 2, ny + o.h], targetsY(el));
+      const sx = snapValue([nx, nx + b.w / 2, nx + b.w], targetsX()), sy = snapValue([ny, ny + b.h / 2, ny + b.h], targetsY());
       if (sx) { nx += sx.delta; guides.push(["x", sx.target]); } else nx = Math.round(nx * 2) / 2;
       if (sy) { ny += sy.delta; guides.push(["y", sy.target]); } else ny = Math.round(ny * 2) / 2;
     }
-    el.x = r1(nx); el.y = r1(ny);
+    for (const q of drag.origs) { q.el.x = r1(q.x + nx - b.x); q.el.y = r1(q.y + ny - b.y); }
   } else {
     let { x, y, w, h } = o;
     let left = x, top = y, rightE = x + w, bottomE = y + h;
@@ -597,7 +630,7 @@ svg.addEventListener("pointermove", (e) => {
     }
     if (snapOn) {
       const snapEdge = (val, axis) => {
-        const s = snapValue([val], axis === "x" ? targetsX(el) : targetsY(el));
+        const s = snapValue([val], axis === "x" ? targetsX() : targetsY());
         if (s) { guides.push([axis, s.target]); return val + s.delta; }
         return Math.round(val * 2) / 2;
       };
@@ -617,6 +650,7 @@ svg.addEventListener("pointermove", (e) => {
 
 svg.addEventListener("pointerup", () => {
   if (drag && drag.pushed) { renderLayers(); renderChecks(); }
+  else if (drag && drag.narrowTo && selection.size > 1) { selectOnly(drag.narrowTo); renderProps(); drawSelection(); }
   drag = null;
   drawGuides([]);
 });
@@ -626,18 +660,23 @@ svg.addEventListener("dblclick", () => {
   if (ta) { ta.focus(); ta.select(); }
 });
 
-function targetsX(self) {
+function bounds(list) { // 部品 (x, y, w, h) をまとめて囲む枠
+  const ws = list.map((o) => ({ ...findEl(o.id || o._id), ...o }));
+  const x = Math.min(...ws.map((o) => o.x)), y = Math.min(...ws.map((o) => o.y));
+  return { x, y, w: Math.max(...ws.map((o) => o.x + o.w)) - x, h: Math.max(...ws.map((o) => o.y + o.h)) - y };
+}
+function targetsX() { // 選んでいない部品の端と中央
   const [pw] = paperOf(pageKind), m = +tpl.margin || 0;
   const t = [0, pw, pw / 2];
   if (m) t.push(m, pw - m);
-  for (const e of elements()) if (e._id !== self._id && visible(e)) t.push(e.x, e.x + e.w, e.x + e.w / 2);
+  for (const e of elements()) if (!selection.has(e._id) && visible(e)) t.push(e.x, e.x + e.w, e.x + e.w / 2);
   return t;
 }
-function targetsY(self) {
+function targetsY() {
   const [, ph] = paperOf(pageKind), m = +tpl.margin || 0;
   const t = [0, ph, ph / 2];
   if (m) t.push(m, ph - m);
-  for (const e of elements()) if (e._id !== self._id && visible(e)) t.push(e.y, e.y + e.h, e.y + e.h / 2);
+  for (const e of elements()) if (!selection.has(e._id) && visible(e)) t.push(e.y, e.y + e.h, e.y + e.h / 2);
   return t;
 }
 function snapValue(values, targets) {
@@ -668,20 +707,27 @@ document.addEventListener("keydown", (e) => {
   if (mod && e.key.toLowerCase() === "y" && !typing) { e.preventDefault(); redo(); return; }
   if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); saveZip(); return; }
   if (typing) return;
-  const el = selectedId && findEl(selectedId);
-  if (!el) return;
+  const key = e.key.toLowerCase();
+  if (mod && key === "v") { e.preventDefault(); pasteClipboard(); return; }
+  if (mod && key === "a") { e.preventDefault(); selectMany(elements().filter(visible).map((x) => x._id)); refreshAll(); return; }
+  const els = selectedEls();
+  if (!els.length) return;
   if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); deleteSelected(); }
-  else if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); duplicateSelected(); }
+  else if (mod && key === "d") { e.preventDefault(); duplicateSelected(); }
+  else if (mod && key === "c") { e.preventDefault(); copySelected(false); }
+  else if (mod && key === "x") { e.preventDefault(); copySelected(true); }
   else if (e.key.startsWith("Arrow")) {
     e.preventDefault();
     if (!e.repeat || !nudging) { pushUndo(); nudging = true; }
     const step = e.shiftKey ? 10 : 1;
-    if (e.key === "ArrowLeft") el.x = r1(el.x - step);
-    if (e.key === "ArrowRight") el.x = r1(el.x + step);
-    if (e.key === "ArrowUp") el.y = r1(el.y - step);
-    if (e.key === "ArrowDown") el.y = r1(el.y + step);
+    for (const el of selectedEls()) {
+      if (e.key === "ArrowLeft") el.x = r1(el.x - step);
+      if (e.key === "ArrowRight") el.x = r1(el.x + step);
+      if (e.key === "ArrowUp") el.y = r1(el.y - step);
+      if (e.key === "ArrowDown") el.y = r1(el.y + step);
+    }
     render(); renderProps(true); renderChecks();
-  } else if (e.key === "Escape") { selectedId = null; drawSelection(); renderProps(); }
+  } else if (e.key === "Escape") { selectOnly(null); drawSelection(); renderProps(); }
 });
 let nudging = false;
 document.addEventListener("keyup", (e) => { if (e.key.startsWith("Arrow")) nudging = false; });
@@ -691,7 +737,7 @@ function addElement(el, atStart = false) {
   pushUndo();
   el._id = nextId++;
   if (atStart) elements().unshift(el); else elements().push(el);
-  selectedId = el._id;
+  selectOnly(el._id);
   refreshAll();
 }
 
@@ -751,17 +797,76 @@ function loadImage(url) {
 }
 
 function deleteSelected() {
-  const list = elements(), i = list.findIndex((e) => e._id === selectedId);
-  if (i < 0) return;
-  pushUndo(); list.splice(i, 1); selectedId = null; refreshAll();
+  if (!selection.size) return;
+  pushUndo();
+  tpl.pages[pageKind].elements = elements().filter((e) => !selection.has(e._id));
+  selectOnly(null); refreshAll();
+}
+function insertCopies(items, offset) { // 部品の写しを一番手前に置き、それを選ぶ
+  const ids = [];
+  for (const item of items) {
+    const copy = JSON.parse(JSON.stringify(item));
+    delete copy._id;
+    copy.x = r1(copy.x + offset); copy.y = r1(copy.y + offset);
+    copy._id = nextId++;
+    elements().push(copy);
+    ids.push(copy._id);
+  }
+  selectMany(ids);
+  refreshAll();
 }
 function duplicateSelected() {
-  const el = findEl(selectedId);
-  if (!el) return;
-  const copy = JSON.parse(JSON.stringify(el));
-  copy.x = r1(copy.x + 5); copy.y = r1(copy.y + 5);
-  delete copy._id;
-  addElement(copy);
+  const els = selectedEls();
+  if (!els.length) return;
+  pushUndo();
+  insertCopies(els, 5);
+}
+function copySelected(cut) {
+  const els = selectedEls();
+  if (!els.length) return;
+  const blobs = new Map(); // 別のテンプレートに貼るときのために画像も持っておく
+  for (const el of els) if (el.type === "image" && assets.has(el.src)) blobs.set(el.src, assets.get(el.src).blob);
+  // 同じページに貼るときは少しずらす (切り取りなら 1回目は元の位置)
+  clipboard = { page: pageKind, items: JSON.parse(JSON.stringify(els)), blobs, pastes: cut ? -1 : 0 };
+  if (cut) { deleteSelected(); setStatus(`${els.length} 個の部品を切り取りました。⌘/Ctrl+V で貼り付けます。`); }
+  else setStatus(`${els.length} 個の部品をコピーしました。⌘/Ctrl+V で貼り付けます (データなしのページや、開き直した別のテンプレートにも貼れます)。`);
+}
+async function pasteClipboard() {
+  if (!clipboard) { setStatus("貼り付ける部品がありません。部品を選んで ⌘/Ctrl+C でコピーしてください。"); return; }
+  let items = clipboard.items;
+  const charts = items.filter((i) => i.type === "chart").length;
+  if (pageKind === "no_data") items = items.filter((i) => i.type !== "chart");
+  if (!items.length) { alert("データなしのページにはグラフを置けません。"); return; }
+  items = JSON.parse(JSON.stringify(items));
+  for (const item of items) { // 画像がこのテンプレートに無ければ足す (同じ名前で中身が違えば別の名前にする)
+    if (item.type !== "image" || !clipboard.blobs.has(item.src)) continue;
+    const blob = clipboard.blobs.get(item.src);
+    const a = assets.get(item.src);
+    if (a && (a.blob === blob || await sameBlob(a.blob, blob))) continue;
+    const name = item.src.split("/").pop();
+    item.src = (await addImageAsset(new File([blob], name, { type: blob.type }))).path;
+  }
+  const samePage = clipboard.page === pageKind;
+  if (samePage) clipboard.pastes += 1;
+  pushUndo();
+  insertCopies(items, samePage ? 5 * Math.max(0, clipboard.pastes) : 0);
+  setStatus(`${items.length} 個の部品を貼り付けました。` +
+    (pageKind === "no_data" && charts ? ` (グラフ ${charts} 個は、データなしのページには置けないので除きました)` : ""));
+}
+function alignSelected(how) {
+  const els = selectedEls();
+  if (els.length < 2) return;
+  pushUndo();
+  const b = bounds(els);
+  for (const el of selectedEls()) {
+    if (how === "left") el.x = r1(b.x);
+    if (how === "center") el.x = r1(b.x + (b.w - el.w) / 2);
+    if (how === "right") el.x = r1(b.x + b.w - el.w);
+    if (how === "top") el.y = r1(b.y);
+    if (how === "middle") el.y = r1(b.y + (b.h - el.h) / 2);
+    if (how === "bottom") el.y = r1(b.y + b.h - el.h);
+  }
+  refreshAll();
 }
 function moveLayer(where) {
   const list = elements(), i = list.findIndex((e) => e._id === selectedId);
@@ -801,6 +906,23 @@ function endEdit() { editSnapshotTaken = false; renderLayers(); renderChecks(); 
 function renderProps(positionOnly = false) {
   const box = $("props");
   const el = selectedId && findEl(selectedId);
+  if (selection.size > 1) {
+    if (positionOnly) return;
+    box.innerHTML = `<h2>${selection.size} 個の部品を選んでいます</h2>
+      <div class="hint">Shift を押しながらクリックすると、足したり外したりできます。まとめてドラッグ・矢印キーで動かせます。</div>
+      <div class="row" style="margin-top:8px"><label>揃える</label><span class="btns" style="margin:0">
+        <button data-align="left">左</button><button data-align="center">左右中央</button><button data-align="right">右</button></span></div>
+      <div class="row"><label></label><span class="btns" style="margin:0">
+        <button data-align="top">上</button><button data-align="middle">上下中央</button><button data-align="bottom">下</button></span></div>
+      <div class="btns"><button id="btnCopyMulti">コピー</button><button id="btnDupMulti">複製</button><button id="btnDelMulti" style="color:#c00">削除</button></div>
+      <h2 style="margin-top:12px">部品の一覧 <span class="hint">(下ほど手前)</span></h2><ul class="layer-list" id="layerList"></ul>`;
+    box.querySelectorAll("[data-align]").forEach((b) => b.addEventListener("click", () => alignSelected(b.dataset.align)));
+    $("btnCopyMulti").addEventListener("click", () => copySelected(false));
+    $("btnDupMulti").addEventListener("click", duplicateSelected);
+    $("btnDelMulti").addEventListener("click", deleteSelected);
+    renderLayers();
+    return;
+  }
   if (positionOnly && el) {
     for (const k of ["x", "y", "w", "h"]) { const inp = box.querySelector(`[data-k=${k}]`); if (inp && document.activeElement !== inp) inp.value = el[k]; }
     return;
@@ -938,13 +1060,15 @@ function renderLayers() {
   for (const el of elements()) {
     const li = document.createElement("li");
     if (!visible(el)) li.className = "hidden-case";
+    if (selection.has(el._id)) li.classList.add("sel");
     const desc = el.type === "text" ? (el.text || "").split("\n")[0] : el.type === "chart" ? CHARTS[el.chart]
       : el.type === "image" ? el.src : `${el.w}×${el.h}mm`;
     const cond = el.when && el.when.length ? " 🔀" : "";
     li.innerHTML = `<span class="kind">${TYPE_LABEL[el.type]}</span><span>${escapeHtml(String(desc).slice(0, 24))}${cond}</span>`;
-    li.addEventListener("click", () => {
+    li.addEventListener("click", (e) => {
       if (!visible(el)) { caseId = "all"; $("caseSel").value = "all"; }
-      selectedId = el._id; refreshAll();
+      if (e.shiftKey || e.metaKey || e.ctrlKey) toggleSelect(el._id); else selectOnly(el._id);
+      refreshAll();
     });
     ul.appendChild(li);
   }
@@ -1035,10 +1159,10 @@ $("tplName").addEventListener("change", () => { pushUndo(); tpl.name = $("tplNam
 $("tplId").addEventListener("change", () => { $("tplId").value = safeId($("tplId").value); });
 $("tabReport").addEventListener("click", () => switchPage("report"));
 $("tabNoData").addEventListener("click", () => switchPage("no_data"));
-function switchPage(kind) { pageKind = kind; selectedId = null; refreshAll(); zoomFit(); }
+function switchPage(kind) { pageKind = kind; selectOnly(null); refreshAll(); zoomFit(); }
 
 $("caseSel").innerHTML = CASES.map((c) => `<option value="${c.id}">${c.label}</option>`).join("");
-$("caseSel").addEventListener("change", () => { caseId = $("caseSel").value; if (selectedId && !visible(findEl(selectedId))) selectedId = null; refreshAll(); });
+$("caseSel").addEventListener("change", () => { caseId = $("caseSel").value; pruneSelection(true); refreshAll(); });
 for (const id of ["chkGrid", "chkBoxes"]) $(id).addEventListener("change", render);
 
 $("btnFont").addEventListener("click", () => { $("fileFont").value = ""; $("fileFont").click(); });
@@ -1199,7 +1323,7 @@ async function loadFromFiles(map, sourceName) { // map: パス → Blob
   if (spec.font && map.has(root + spec.font)) await setFont(map.get(root + spec.font), spec.font);
   tpl = assignIds(spec);
   undoStack = []; redoStack = []; dirty = false;
-  selectedId = null; pageKind = "report"; caseId = "all"; $("caseSel").value = "all";
+  selectOnly(null); pageKind = "report"; caseId = "all"; $("caseSel").value = "all";
   $("tplId").value = safeId(root.replace(/\/$/, "").split("/").pop() || sourceName.replace(/\.zip$/i, ""));
   refreshAll(); zoomFit();
   setStatus(`「${tpl.name || $("tplId").value}」を開きました。`);
@@ -1231,7 +1355,7 @@ $("btnSample").addEventListener("click", async () => {
 $("btnNew").addEventListener("click", () => {
   if (dirty && !confirm("保存していない変更は失われます。新しく作りますか？")) return;
   tpl = newTemplate(); assets = new Map(); fontAsset = null;
-  undoStack = []; redoStack = []; dirty = false; selectedId = null; pageKind = "report";
+  undoStack = []; redoStack = []; dirty = false; selectOnly(null); pageKind = "report";
   $("tplId").value = "my-template";
   refreshAll(); zoomFit();
 });
