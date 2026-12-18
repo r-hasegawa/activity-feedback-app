@@ -161,7 +161,7 @@ class App:
             messagebox.showerror("センサ台帳を読めません", f"{e}\n\n「まとめて作成」と「センサの登録」は使えません。")
         self.dispatcher = Dispatcher()
         self.manager: TrayManager | None = None
-        self.tray_numbers: dict[bytes, int] = {}   # 差し口 → トレイ番号 (つなぎ直しても同じ番号)
+        self.tray_numbers: dict = {}   # トレイの印 → トレイ番号 (挿し直しても同じ。「つなぎ直す」で 1 から振り直す)
         self.reconnecting = False
         self.batch_tab = self.register_tab = self.start_tab = None
         if self.ledger is not None:
@@ -203,6 +203,8 @@ class App:
         ttk.Radiobutton(g, text="女性", variable=self.gender, value=1).pack(side="left", padx=4)
         self._entry(form, 4, "身長 (cm)", self.height, 6)
         self._entry(form, 5, "体重 (kg)", self.weight, 6)
+        ttk.Button(form, text="テスト用の人を入れる", command=self.fill_test_person).grid(
+            row=5, column=2, sticky="e", padx=8, pady=4)
 
         buttons = ttk.Frame(root)
         buttons.pack(fill="x", padx=12, pady=6)
@@ -273,6 +275,7 @@ class App:
         if not messagebox.askyesno(
                 "通信トレイをつなぎ直す",
                 "USB 通信トレイとの接続をいったん全部切って、探し直してからつなぎ直します。\n\n"
+                "・トレイの番号は、今つながっているものだけで 1 から振り直します\n"
                 "・トレイに置いてある活動量計は、もう一度読み取ります (抽出済みの人は抽出しません)\n"
                 "・数秒かかります。その間はトレイを使えません\n"
                 "・ランプが点いたまま反応しないなど、これで直らないときは、USB ケーブルを抜き差ししてください\n\n"
@@ -286,8 +289,15 @@ class App:
         self.log("通信トレイをつなぎ直します…")
 
         def stop_old():
+            # 前の接続が本当に終わるまで待つ (終わる前に開き直すと、Mac では「開けません」になる)
             if old:
-                old.stop(wait=True)
+                threads = list(old.watchers.values()) + [old._thread]
+                old.stop(wait=False)
+                deadline = time.monotonic() + 60
+                while any(t and t.is_alive() for t in threads) and time.monotonic() < deadline:
+                    time.sleep(0.2)
+                if any(t and t.is_alive() for t in threads):
+                    logging.warning("前の接続が 60 秒たっても終わりません")
             self.events.put(("reconnected", None))
 
         threading.Thread(target=stop_old, name="tray-reconnect", daemon=True).start()
@@ -308,6 +318,18 @@ class App:
         if tpl is None and not quiet:
             messagebox.showwarning("確認", "レポートのテンプレートを選んでください")
         return tpl
+
+    TEST_PERSON = {"name": "山田 太郎", "id": "TEST", "birth": "2000/04/01", "gender": 0, "height": "175", "weight": "65"}
+
+    def fill_test_person(self):
+        """動作確認用に、決まったテスト用の人を一度に入れる。"""
+        t = self.TEST_PERSON
+        self.name.set(t["name"])
+        self.subject_id.set(t["id"])
+        self.birth.set(t["birth"])
+        self.gender.set(t["gender"])
+        self.height.set(t["height"])
+        self.weight.set(t["weight"])
 
     def save_settings(self):
         save_settings(self.settings)
@@ -606,6 +628,9 @@ class App:
                     self._log(f"USB 通信トレイ: {len(value)} 台")
                 elif kind == "reconnected":
                     self.reconnecting = False
+                    self.tray_numbers = {}          # 今つながっているトレイだけで 1 から振り直す
+                    for tab in self.tray_tabs():
+                        tab.trays.reconnected()
                     for tab in self.tray_tabs():
                         if tab:
                             tab.trays.btn_reconnect.state(["!disabled"])

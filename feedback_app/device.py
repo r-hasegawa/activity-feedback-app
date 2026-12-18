@@ -109,6 +109,10 @@ def prepare() -> None:
 
 
 def windows_tray_paths() -> list[bytes]:
+    return [t["path"] for t in windows_trays()]
+
+
+def windows_trays() -> list[dict]:
     """Windows: つながっている USB 通信トレイの path を、トレイと通信せずに得る。
 
     hidapi の enumerate は Windows では機器ごとに名前やメーカーを問い合わせる。
@@ -139,8 +143,31 @@ def windows_tray_paths() -> list[bytes]:
     else:
         raise OSError("機器の一覧を読めません")
     wanted = f"vid_{VENDOR_ID:04x}&pid_{PRODUCT_ID:04x}"
-    paths = [p for p in buf[:size.value].split("\x00") if p]
-    return sorted({p.encode("utf-8") for p in paths if wanted in p.lower()})
+    paths = sorted({p for p in buf[:size.value].split("\x00") if p and wanted in p.lower()})
+    return [{"path": p.encode("utf-8"), "key": _windows_usb_id(cfgmgr, p)} for p in paths]
+
+
+def _windows_usb_id(cfgmgr, interface_path: str) -> str:
+    """HID の path から、親の USB 機器の ID (USB\\VID_…&PID_…\\シリアル番号) を Windows の機器一覧で引く。
+
+    トレイと通信はしない。シリアル番号を持つトレイなら、どの差し口に挿し直しても同じ ID になる。読めなければ ""。
+    """
+    import ctypes
+    try:
+        body = interface_path[4:] if interface_path.startswith("\\\\?\\") else interface_path
+        instance = "\\".join(body.split("#")[:3])           # HID\VID_0590&PID_0094\9&...&0000
+        node, parent = ctypes.c_ulong(), ctypes.c_ulong()
+        if cfgmgr.CM_Locate_DevNodeW(ctypes.byref(node), ctypes.c_wchar_p(instance), 0) != 0:
+            return ""
+        if cfgmgr.CM_Get_Parent(ctypes.byref(parent), node, 0) != 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(512)
+        if cfgmgr.CM_Get_Device_IDW(parent, buf, 512, 0) != 0:
+            return ""
+        return buf.value
+    except Exception as e:
+        log.debug("USB の ID を読めません: %s", e)
+        return ""
 
 
 class Tray:
@@ -160,10 +187,13 @@ class Tray:
 
     @staticmethod
     def find() -> list[dict]:
-        """つながっている USB 通信トレイ (1台につき1つ。差し口ごとに path が違う)。"""
+        """つながっている USB 通信トレイ (1台につき1つ。差し口ごとに path が違う)。
+
+        key はトレイを見分ける印 (USB のシリアル番号など。挿し直しても変わらない)。分からなければ path。
+        """
         if sys.platform == "win32":
             try:
-                return [{"path": p} for p in windows_tray_paths()]
+                return [{"path": t["path"], "key": t["key"] or t["path"]} for t in windows_trays()]
             except Exception as e:  # 念のため、hidapi の探し方に戻す
                 log.warning("Windows の機器一覧を読めません。hidapi で探します: %s", e)
         import hid
@@ -172,6 +202,7 @@ class Tray:
             if info.get("usage_page") not in (None, 0, 0xFF00) or info["path"] in seen:
                 continue
             seen.add(info["path"])
+            info["key"] = info.get("serial_number") or info["path"]
             found.append(info)
         return found
 

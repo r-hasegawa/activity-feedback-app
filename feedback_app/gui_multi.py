@@ -29,6 +29,8 @@ TRAY_TEXT = {
 class TrayPanel(ttk.LabelFrame):
     """トレイごとの様子 (1台1行)。"""
 
+    SEARCHING = "USB 通信トレイを探しています… (つながっていなければ USB ケーブルを確認してください)"
+
     def __init__(self, parent, on_reconnect=None):
         super().__init__(parent, text="USB 通信トレイ")
         self.rows: dict[int, tuple[tk.StringVar, ttk.Progressbar, ttk.Label]] = {}
@@ -37,15 +39,19 @@ class TrayPanel(ttk.LabelFrame):
             bar.pack(fill="x", padx=8, pady=(2, 0))
             self.btn_reconnect = ttk.Button(bar, text="通信トレイをつなぎ直す", command=on_reconnect)
             self.btn_reconnect.pack(side="right")
-        self.none = ttk.Label(self, text="USB 通信トレイを探しています… (つながっていなければ USB ケーブルを確認してください)",
-                              foreground="gray")
+        self.none = ttk.Label(self, text=self.SEARCHING, foreground="gray")
         self.none.pack(anchor="w", padx=8, pady=4)
 
     def show_reconnecting(self):
-        for var, bar, label in self.rows.values():
-            var.set("つなぎ直しています…")
-            bar.configure(value=0)
-            label.configure(foreground="gray")
+        """行を全部消して、番号を振り直せるようにする。"""
+        for _var, _bar, label in self.rows.values():
+            label.master.destroy()
+        self.rows.clear()
+        self.none.configure(text="つなぎ直しています… (前の接続が終わるのを待っています)")
+        self.none.pack(anchor="w", padx=8, pady=4)
+
+    def reconnected(self):
+        self.none.configure(text=self.SEARCHING)
 
     def set_trays(self, numbers: list[int]):
         for no in list(self.rows):

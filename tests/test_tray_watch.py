@@ -155,6 +155,7 @@ def test_windows_tray_paths_reads_device_list():
     assert isinstance(paths, list) and all(isinstance(p, bytes) for p in paths)
     by_hidapi = sorted({d["path"] for d in hid.enumerate(device.VENDOR_ID, device.PRODUCT_ID)})
     assert [p.lower() for p in paths] == [p.lower() for p in by_hidapi]
+    assert all(isinstance(t["key"], str) for t in device.windows_trays())   # トレイが無くても呼べること
 
 
 def test_watcher_survives_no_reply_to_end(fake):
@@ -280,3 +281,37 @@ def test_start_tab_does_not_erase_unextracted_data(fake):
     assert run(FakeMeter("24040002"))[0] == "remove" and len(writes) == 3
     handler.force = False
     assert run(Empty("24040003"))[0] == "remove" and len(writes) == 3
+
+
+def test_same_tray_keeps_number_after_replug(fake):
+    """挿し直して path が変わっても、同じトレイ (同じ印) なら同じ番号。新しい numbers なら 1 から振り直す。"""
+    class KeyedTray(FakeTray):
+        keys: dict = {}
+
+        @classmethod
+        def find(cls):
+            return [{"path": p, "key": cls.keys[p]} for p in sorted(cls.plugged)]
+
+    device.Tray = KeyedTray
+    KeyedTray.keys = {b"A": "SER-1", b"B": "SER-2", b"A2": "SER-1"}
+    seen = []
+    mgr = tray_watch.TrayManager(None, lambda *a: None, on_trays=lambda nums: seen.append(nums))
+    numbers = mgr.numbers
+    KeyedTray.plugged = {b"A", b"B"}
+    mgr.start()
+    try:
+        _until(lambda: len(mgr.watchers) == 2, 10)
+        first = {p: w.tray_no for p, w in mgr.watchers.items()}
+        KeyedTray.plugged = {b"A2", b"B"}             # トレイ1 を別の差し口に挿し直した
+        _until(lambda: b"A2" in mgr.watchers and b"A" not in mgr.watchers, 10)
+        assert mgr.watchers[b"A2"].tray_no == first[b"A"] and len(numbers) == 2
+    finally:
+        mgr.stop()
+    mgr2 = tray_watch.TrayManager(None, lambda *a: None)   # 「つなぎ直す」: 新しい番号表で振り直す
+    KeyedTray.plugged = {b"B"}
+    mgr2.start()
+    try:
+        _until(lambda: len(mgr2.watchers) == 1, 10)
+        assert mgr2.watchers[b"B"].tray_no == 1
+    finally:
+        mgr2.stop()

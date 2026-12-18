@@ -192,7 +192,7 @@ class TrayManager:
                  on_trays: Callable[[list[int]], None] | None = None):
         self.handler, self.on_state, self.on_trays = handler, on_state, on_trays
         self.watchers: dict[bytes, TrayWatcher] = {}
-        self.numbers: dict[bytes, int] = {}   # 差し口 → トレイ番号 (挿し直しても同じ番号)
+        self.numbers: dict = {}   # トレイの印 (USB のシリアル番号など) → トレイ番号 (挿し直しても同じ番号)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -211,7 +211,8 @@ class TrayManager:
             w.stop()
         if wait:
             for w in list(self.watchers.values()):
-                w.join(timeout=5)
+                if w.is_alive():          # 作ったばかりでまだ動いていないものは待たない
+                    w.join(timeout=5)
             if self._thread:
                 self._thread.join(timeout=5)
         self.watchers.clear()
@@ -219,21 +220,22 @@ class TrayManager:
     def _scan_loop(self):
         while not self._stop.is_set():
             try:
-                paths = [info["path"] for info in device.Tray.find()]
+                found = device.Tray.find()
             except Exception as e:
                 log.warning("トレイを探せません: %s", e)
-                paths = []
+                found = []
             changed = False
             for path, w in list(self.watchers.items()):
                 if not w.is_alive():
                     del self.watchers[path]
                     changed = True
-            for path in paths:
+            for info in found:
+                path = info["path"]
                 if path not in self.watchers:
-                    no = self.numbers.setdefault(path, len(self.numbers) + 1)
+                    no = self.numbers.setdefault(info.get("key") or path, len(self.numbers) + 1)
                     w = TrayWatcher(no, path, self.handler, self.on_state)
+                    w.start()                 # 動かしてから登録する (止めるときに、動く前のものを待たないように)
                     self.watchers[path] = w
-                    w.start()
                     changed = True
             if changed and self.on_trays:
                 self.on_trays(sorted(w.tray_no for w in self.watchers.values()))
