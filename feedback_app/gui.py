@@ -20,7 +20,7 @@ from .report.preview import preview
 from .report.template import TemplateError, list_templates
 from .sensors import SensorError, SensorLedger
 from .tray_watch import TrayManager
-from .gui_multi import BatchTab, Dispatcher, RegisterTab
+from .gui_multi import BatchTab, Dispatcher, RegisterTab, StartTab
 
 PAD = {"padx": 8, "pady": 4}
 
@@ -63,12 +63,44 @@ def open_in_file_manager(path) -> None:
         subprocess.run(["explorer", "/select,", str(path)], check=False)
 
 
+TAB_NAMES = ("single", "batch", "register", "start")   # タブの並び順
+
+
+def work_area(root: tk.Tk) -> tuple[int, int, int, int]:
+    """ウィンドウを置ける画面の範囲 (x, y, 幅, 高さ)。Windows はタスクバーを除く。"""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            rect = wintypes.RECT()
+            if ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(rect), 0):   # SPI_GETWORKAREA
+                return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+        except Exception as e:
+            logging.info("画面の大きさを読めません: %s", e)
+    root.update_idletasks()
+    w, h = root.wm_maxsize()           # Mac: メニューバーと Dock を除いた大きさ
+    return 0, 0, min(w, root.winfo_screenwidth()), min(h, root.winfo_screenheight())
+
+
+def fit_to_screen(root: tk.Tk, want_w: int, want_h: int) -> int:
+    """画面に収まる大きさで開く。収まるなら want_w × want_h、はみ出すなら画面に合わせて小さくし、上に寄せる。"""
+    x0, y0, aw, ah = work_area(root)
+    title_bar, edge = 40, 8              # タイトルバーと枠のぶん
+    w = max(640, min(want_w, aw - 2 * edge))
+    h = max(420, min(want_h, ah - title_bar - edge))
+    x = x0 + max(0, (aw - w) // 2)
+    y = y0 + (max(0, (ah - title_bar - h) // 2) if h == want_h else 0)
+    root.geometry(f"{w}x{h}+{x}+{y}")
+    logging.info("画面 %dx%d → ウィンドウ %dx%d", aw, ah, w, h)
+    return h
+
+
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
         root.title("活動量計 フィードバック作成")
-        root.geometry("900x790")
-        root.minsize(720, 600)
+        self.window_height = fit_to_screen(root, 900, 790)
+        root.minsize(640, 420)
         self.events: queue.Queue = queue.Queue()
         self.busy = False
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -131,17 +163,21 @@ class App:
         self.manager: TrayManager | None = None
         self.tray_numbers: dict[bytes, int] = {}   # 差し口 → トレイ番号 (つなぎ直しても同じ番号)
         self.reconnecting = False
-        self.batch_tab = self.register_tab = None
+        self.batch_tab = self.register_tab = self.start_tab = None
         if self.ledger is not None:
             self.batch_tab = BatchTab(self.notebook, self)
             self.notebook.add(self.batch_tab, text="まとめて作成")
             self.register_tab = RegisterTab(self.notebook, self)
             self.notebook.add(self.register_tab, text="センサの登録")
+            self.start_tab = StartTab(self.notebook, self)
+            self.notebook.add(self.start_tab, text="測定開始")
         self._tab = "single"
         self.notebook.bind("<<NotebookTabChanged>>", lambda _e: self._tab_changed())
 
-        self.log_text = tk.Text(root, height=6, state="disabled", wrap="word")
-        self.log_text.pack(fill="x", padx=12, pady=(4, 12))
+        # 縦の短い画面では、ログを 3 行にして表の場所を空ける
+        self.log_text = tk.Text(root, height=6 if self.window_height >= 700 else 3, state="disabled", wrap="word")
+        # 下から詰めて置く: 縦が足りないときはログではなくタブの中 (表) が縮む
+        self.log_text.pack(side="bottom", fill="x", padx=12, pady=(4, 12), before=self.notebook)
 
         self.reload_templates()
         self.reload_printers()
@@ -188,7 +224,11 @@ class App:
 
     def active_tab(self) -> str:
         index = self.notebook.index(self.notebook.select())
-        return ("single", "batch", "register")[index]
+        return TAB_NAMES[index]
+
+    def tray_tabs(self):
+        """通信トレイの見張りを使うタブ。"""
+        return [t for t in (self.batch_tab, self.register_tab, self.start_tab) if t is not None]
 
     def manager_busy(self) -> bool:
         return bool(self.manager and self.manager.busy)
@@ -203,13 +243,13 @@ class App:
             return
         if self.manager_busy() and new != self._tab:
             messagebox.showwarning("確認", "抽出中です。抽出が終わってから切り替えてください。")
-            self.notebook.select(("single", "batch", "register").index(self._tab))
+            self.notebook.select(TAB_NAMES.index(self._tab))
             return
         self._tab = new
         if new == "single":
             self._stop_manager()
             return
-        (self.batch_tab if new == "batch" else self.register_tab).activate()
+        {"batch": self.batch_tab, "register": self.register_tab, "start": self.start_tab}[new].activate()
         if self.manager is None and not self.reconnecting:   # つなぎ直しの途中なら、終わってから始める
             self._start_manager()
 
@@ -239,7 +279,7 @@ class App:
                 "つなぎ直しますか？"):
             return
         old, self.manager, self.reconnecting = self.manager, None, True
-        for tab in (self.batch_tab, self.register_tab):
+        for tab in self.tray_tabs():
             if tab:
                 tab.trays.show_reconnecting()
                 tab.trays.btn_reconnect.state(["disabled"])
@@ -552,7 +592,7 @@ class App:
                     open_in_file_manager(value)
                 elif kind == "tray":
                     no, st, msg, pr = value
-                    for tab in (self.batch_tab, self.register_tab):
+                    for tab in self.tray_tabs():
                         tab.trays.update_tray(no, st, msg, pr)
                     if st == "remove" and pr >= 1.0:
                         self.root.bell()
@@ -561,12 +601,12 @@ class App:
                     if self.batch_tab:
                         self.batch_tab.schedule_refresh()
                 elif kind == "trays":
-                    for tab in (self.batch_tab, self.register_tab):
+                    for tab in self.tray_tabs():
                         tab.trays.set_trays(value)
                     self._log(f"USB 通信トレイ: {len(value)} 台")
                 elif kind == "reconnected":
                     self.reconnecting = False
-                    for tab in (self.batch_tab, self.register_tab):
+                    for tab in self.tray_tabs():
                         if tab:
                             tab.trays.btn_reconnect.state(["!disabled"])
                     if self.active_tab() != "single" and self.manager is None:
@@ -576,6 +616,8 @@ class App:
                     self.batch_tab.schedule_refresh()
                 elif kind == "reg_serial":
                     self.register_tab.on_serial(*value)
+                elif kind == "start_row":
+                    self.start_tab.add_row(*value)
                 elif kind == "idle":
                     self.busy = False
                     for b in (self.btn_device, self.btn_file, self.btn_preview):

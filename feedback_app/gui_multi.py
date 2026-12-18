@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import logging
 import tkinter as tk
+from datetime import datetime, timedelta
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from . import paths
+from . import device, paths, pipeline
 from .batch import DONE, ERROR, FINISHED, MAKING, NO_DATA, PENDING, READING, AlreadyDone, BatchSession, Busy, Mismatch
 from .roster import RosterError, write_blank
 from .sensors import SensorError, SensorLedger, normalize_number
@@ -85,6 +86,11 @@ class Dispatcher:
             return False, "名簿を開くと抽出を始めます"
         return self.target.should_extract(serial, tray_no)
 
+    def writer(self):
+        """今のタブが「測定開始」なら、その書き込み役を返す。"""
+        target = self.target
+        return target if target is not None and hasattr(target, "handle_meter") else None
+
     def progress(self, serial, value):
         if self.target is not None and hasattr(self.target, "progress"):
             self.target.progress(serial, value)
@@ -151,7 +157,7 @@ class BatchTab(ttk.Frame):
         self.tree.bind("<Double-1>", lambda _e: self.on_double())
 
         btns = ttk.Frame(self)
-        btns.pack(fill="x", padx=8, pady=6)
+        btns.pack(side="bottom", fill="x", padx=8, pady=6, before=tf)   # 縦が足りないときは表が縮む
         self.b_assign = ttk.Button(btns, text="管理番号を入力", command=self.assign_selected)
         self.b_assign.pack(side="left")
         self.b_redo = ttk.Button(btns, text="再抽出", command=self.redo_selected)
@@ -161,7 +167,7 @@ class BatchTab(ttk.Frame):
         ttk.Button(btns, text="PDF のフォルダを開く", command=self.open_folder).pack(side="right")
         ttk.Button(btns, text="全員の PDF を作り直す", command=self.remake_all).pack(side="right", padx=4)
         pbtns = ttk.Frame(self)
-        pbtns.pack(fill="x", padx=8, pady=(0, 4))
+        pbtns.pack(side="bottom", fill="x", padx=8, pady=(0, 4), before=btns)
         ttk.Label(pbtns, text="印刷:").pack(side="left")
         ttk.Button(pbtns, text="選んだ人を印刷", command=self.print_selected).pack(side="left", padx=4)
         ttk.Button(pbtns, text="完了した全員を印刷 (管理番号順)", command=self.print_all).pack(side="left", padx=4)
@@ -169,7 +175,7 @@ class BatchTab(ttk.Frame):
                   foreground="gray").pack(side="left", padx=8)
         ttk.Label(self, text="完了したトレイから活動量計を外し、次の活動量計を置いてください。"
                              "ダブルクリック: 完了した人は PDF を開く / 未割り当てのセンサは管理番号を入力",
-                  foreground="gray").pack(anchor="w", padx=8, pady=(0, 6))
+                  foreground="gray").pack(side="bottom", anchor="w", padx=8, pady=(0, 6), before=pbtns)
         self.refresh()
 
     # ------------------------------------------------------------ 名簿
@@ -508,7 +514,7 @@ class RegisterTab(ttk.Frame):
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         btns = ttk.Frame(self)
-        btns.pack(fill="x", padx=8, pady=(0, 8))
+        btns.pack(side="bottom", fill="x", padx=8, pady=(0, 8), before=lf)   # 縦が足りないときは表が縮む
         self.count_var = tk.StringVar()
         ttk.Label(btns, textvariable=self.count_var).pack(side="left")
         ttk.Button(btns, text="選んだ登録を削除", command=self.remove_selected).pack(side="right")
@@ -587,3 +593,126 @@ class RegisterTab(ttk.Frame):
             self.app.ledger.remove(serial)
             self.app.log(f"登録を削除: 管理番号 {number} = センサ {serial}")
             self.refresh()
+
+
+# ====================================================================== 測定開始
+
+MEMORY_CHOICES = (
+    (device.MEMORY_STOP_AT_45_DAYS, "45 日で計測を止める"),
+    (device.MEMORY_OVERWRITE, "45 日を過ぎたら古い順に消して続ける"),
+)
+
+
+def extracted_before(serial: str, start: datetime) -> bool:
+    """この計測 (シリアル番号と計測開始日時) を、このアプリで抽出して生データを残したことがあるか。"""
+    folder = pipeline.raw_dir()
+    return folder.exists() and any(folder.glob(f"{serial}_{start:%Y%m%d-%H%M%S}_*.csv"))
+
+
+class StartHandler:
+    """見張り役のスレッドから呼ばれ、置かれた活動量計に測定開始を書き込む。"""
+
+    def __init__(self, ledger: SensorLedger, events):
+        self.ledger, self.events = ledger, events
+        self.memory_type = device.MEMORY_STOP_AT_45_DAYS
+        self.force = False          # 抽出していないデータがあっても書き込む
+
+    def should_extract(self, serial, tray_no):   # 使わない (writer があるので呼ばれない)
+        return False, ""
+
+    def failed(self, *args):
+        pass
+
+    def handle_meter(self, tray, serial: str, tray_no: int, show) -> tuple[str, str]:
+        number = self.ledger.number_of(serial)
+        who = f"管理番号 {number} (センサ {serial})" if number else f"センサ {serial} (未登録)"
+        info = device.read_info(tray)
+        if info.has_data and not self.force and not extracted_before(serial, info.start):
+            self._end(tray)
+            self.events.put(("start_row", (tray_no, number, serial, "止めた", f"{info.start:%m/%d %H:%M} からのデータが未抽出")))
+            return "error", (f"{who}: {info.start:%m/%d %H:%M} からのデータ ({info.data_days} 日分) を、まだ抽出していません。"
+                             "抽出してから置き直してください (消してよければ下のチェックを入れて置き直す)")
+        if info.start is not None and not info.has_data and not self.force and \
+                datetime.now() - info.start < timedelta(hours=1):
+            self._end(tray)
+            return "remove", f"{who}: {info.start:%H:%M} に測定を開始済みです。取り外してください"
+        device.wait_for_safe_time(on_wait=lambda sec: show(f"{who}: 時刻の切り替わりを避けて {sec} 秒待っています…"))
+        show(f"{who}: 測定開始を書き込んでいます…")
+        started = device.start_measurement(tray, self.memory_type)
+        memory = dict(MEMORY_CHOICES)[self.memory_type]
+        self.events.put(("start_row", (tray_no, number, serial, "開始", f"{started:%m/%d %H:%M} 開始 / {memory}")))
+        return "remove", f"{who}: {started:%H:%M} に測定を開始しました。取り外してください"
+
+    @staticmethod
+    def _end(tray):
+        try:
+            tray.transceive(device.CMD_END, retry=1)
+        except device.DeviceError:
+            pass
+
+
+class StartTab(ttk.Frame):
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self.app = app
+        self.handler = StartHandler(app.ledger, app.events)
+        ttk.Label(self, text="活動量計を通信トレイに置くと、時計を合わせて測定を開始します (数秒)。"
+                             "このアプリでまだ抽出していないデータが入っているものは、消さないように止めます。",
+                  wraplength=760).pack(anchor="w", padx=8, pady=(8, 4))
+        self.trays = TrayPanel(self, on_reconnect=app.reconnect_trays)
+        self.trays.pack(fill="x", padx=8, pady=4)
+
+        box = ttk.LabelFrame(self, text="書き込む設定")
+        box.pack(fill="x", padx=8, pady=6)
+        row = ttk.Frame(box)
+        row.pack(fill="x", padx=8, pady=(4, 0))
+        ttk.Label(row, text="記録方式:").pack(side="left")
+        saved = app.settings.get("start_memory_type", device.MEMORY_STOP_AT_45_DAYS)
+        self.memory = tk.IntVar(value=saved if saved in dict(MEMORY_CHOICES) else device.MEMORY_STOP_AT_45_DAYS)
+        for value, text in MEMORY_CHOICES:
+            ttk.Radiobutton(row, text=text, value=value, variable=self.memory,
+                            command=self._options_changed).pack(side="left", padx=6)
+        ttk.Label(box, text="本体の表示: 時刻・歩数・METs   /   時計: このパソコンの時刻に合わせる",
+                  foreground="gray").pack(anchor="w", padx=8, pady=2)
+        self.force = tk.BooleanVar(value=False)
+        ttk.Checkbutton(box, text="抽出していないデータがあっても開始する (そのデータは消えて、元に戻せません)",
+                        variable=self.force, command=self._options_changed).pack(anchor="w", padx=8, pady=(0, 6))
+
+        lf = ttk.LabelFrame(self, text="この画面で処理した活動量計")
+        lf.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+        cols = ("time", "tray", "number", "serial", "result", "detail")
+        self.tree = ttk.Treeview(lf, columns=cols, show="headings", height=8, selectmode="browse")
+        for c, text, w in zip(cols, ("時刻", "トレイ", "管理番号", "シリアル番号", "結果", "内容"),
+                              (70, 60, 80, 110, 60, 300)):
+            self.tree.heading(c, text=text)
+            self.tree.column(c, width=w, anchor="w" if c == "detail" else "center", stretch=(c == "detail"))
+        self.tree.tag_configure("stopped", foreground="#c2410c")
+        sb = ttk.Scrollbar(lf, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        btns = ttk.Frame(self)
+        btns.pack(side="bottom", fill="x", padx=8, pady=(0, 8), before=lf)   # 縦が足りないときは表が縮む
+        self.count_var = tk.StringVar(value="開始した活動量計: 0 台")
+        ttk.Label(btns, textvariable=self.count_var).pack(side="left")
+        self.started = 0
+        self._options_changed(save=False)
+
+    def _options_changed(self, save=True):
+        self.handler.memory_type = self.memory.get()
+        self.handler.force = self.force.get()
+        if save:
+            self.app.settings["start_memory_type"] = self.memory.get()
+            self.app.save_settings()
+
+    def activate(self):
+        self.app.dispatcher.target = self.handler
+
+    def add_row(self, tray_no, number, serial, result, detail):
+        item = self.tree.insert("", 0, values=(f"{datetime.now():%H:%M:%S}", tray_no, number or "未登録", serial,
+                                               result, detail), tags=("stopped",) if result != "開始" else ())
+        self.tree.see(item)
+        if result == "開始":
+            self.started += 1
+            self.count_var.set(f"開始した活動量計: {self.started} 台")
+        self.app.log(f"トレイ{tray_no}: {number or '未登録'} ({serial}) {result}: {detail}")

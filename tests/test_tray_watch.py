@@ -57,7 +57,7 @@ class FakeTray:
     def close(self):
         pass
 
-    def transceive(self, command, retry=5):
+    def transceive(self, command, retry=5, wait=None):
         if self.path not in self.plugged:
             raise OSError("unplugged")
         meter = self.slots.get(self.path)
@@ -170,7 +170,7 @@ def test_watcher_survives_no_reply_to_end(fake):
             pass
 
     class SilentEnd(FakeTray):
-        def transceive(self, command, retry=5):
+        def transceive(self, command, retry=5, wait=None):
             if command == device.CMD_END:
                 raise device.DeviceError("活動量計から応答がありません")
             return super().transceive(command, retry)
@@ -210,6 +210,8 @@ def test_late_reply_is_discarded_before_next_command():
             return len(data)
 
         def read(self, size, timeout):
+            # 本物の hidapi は timeout 0 だと「来るまでずっと待つ」。ここでは来ないまま待てば失敗にする
+            assert timeout > 0 or self.queue, "timeout 0 で返事を待つと止まってしまう"
             return list(self.queue.pop(0)) if self.queue else []
 
     tray = device.Tray.__new__(device.Tray)
@@ -237,3 +239,44 @@ def test_second_app_instance_is_refused(monkeypatch, tmp_path):
     second = gui._single_instance()
     assert second is not None
     second.close()
+
+
+def test_start_tab_does_not_erase_unextracted_data(fake):
+    """測定開始: 未抽出のデータがあれば書き込まない。抽出済み・チェックあり・データなしなら書き込む。"""
+    import queue
+    from feedback_app import pipeline
+    from feedback_app.gui_multi import StartHandler
+
+    writes = []
+
+    class RecTray(FakeTray):
+        def transceive(self, command, retry=5, wait=None):
+            if command[1] == 0x01 and command[2] & 0xC0:
+                writes.append(command)
+                return bytes([8, 0x81, 0, 0, 0, 0, 0, 0x89])
+            return super().transceive(command, retry)
+
+    class Empty(FakeMeter):
+        def info_frame(self):
+            return bytes(40)
+
+    device.Tray = RecTray
+    handler = StartHandler(SensorLedger(fake / "s.csv"), queue.Queue())
+
+    def run(meter):
+        writes.clear()
+        tray = RecTray()
+        tray.open(b"A")
+        FakeTray.slots[b"A"] = meter
+        return handler.handle_meter(tray, meter.serial, 1, lambda m: None)
+
+    state, msg = run(FakeMeter("24040001"))
+    assert state == "error" and "まだ抽出していません" in msg and writes == []
+    pipeline.raw_dir().mkdir(parents=True, exist_ok=True)
+    (pipeline.raw_dir() / "24040001_20260601-100000_20260603-100000.csv").write_text("x")
+    state, msg = run(FakeMeter("24040001"))
+    assert state == "remove" and "測定を開始しました" in msg and len(writes) == 3
+    handler.force = True
+    assert run(FakeMeter("24040002"))[0] == "remove" and len(writes) == 3
+    handler.force = False
+    assert run(Empty("24040003"))[0] == "remove" and len(writes) == 3

@@ -110,6 +110,31 @@ class TrayWatcher(threading.Thread):
                     self.stop_event.wait(POLL_SEC)
                     continue
 
+                writer = self.handler.writer() if hasattr(self.handler, "writer") else None
+                if writer is not None:                 # 「測定開始」タブ: 抽出せずに設定を書き込む
+                    self.busy = True
+                    self._state("reading", f"{serial} を確かめています", 0.3, force=True)
+                    try:
+                        time.sleep(device.WAIT_AFTER_SETUP)
+                        state, message = writer.handle_meter(
+                            tray, serial, self.tray_no, lambda m: self._state("reading", m, 0.6, force=True))
+                    except device.DeviceError as e:
+                        log.warning("トレイ%d: %s への書き込み失敗: %s\n直近の送受信:\n  %s", self.tray_no, serial, e,
+                                    "\n  ".join(tray.recent))
+                        device._abort(tray)
+                        failures[serial] = failures.get(serial, 0) + 1
+                        msg = (f"{serial} への書き込みに失敗しました ({e})。"
+                               + ("取り外して、置き直してください。" if failures[serial] >= MAX_FAILURES else "もう一度試します。"))
+                        self._state("error", msg)
+                        self.stop_event.wait(1.5)
+                        continue
+                    finally:
+                        self.busy = False
+                    done_serial = serial
+                    failures.pop(serial, None)
+                    self._state(state, message, 1.0 if state == "remove" else 0.0, force=True)
+                    continue
+
                 ok, reason = self.handler.should_extract(serial, self.tray_no)
                 if not ok:
                     time.sleep(device.WAIT_AFTER_SETUP)

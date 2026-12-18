@@ -3,6 +3,9 @@
   [ID].csv                    1日ごとのサマリ
   [ID]10SECMETS_YYYYMMDD.csv  10秒ごとの METs
   [ID]METS_YYYYMMDD.csv       1分ごとの METs (0補正に使う)
+  [ID]STEP.csv                時間別 (0〜23時) の歩数
+  [ID]CAL.csv                 時間別の活動カロリー (歩行/生活活動 × 高/中/低)
+  [ID]EX.csv                  時間別のエクササイズ (歩行/生活活動 × 高/中)
 
 文字コードは Shift_JIS、改行は CRLF。
 """
@@ -31,6 +34,20 @@ SUMMARY_HEADER = (
 )
 METS_HEADER = "時刻,活動強度,運動種別"
 
+_ZEN = str.maketrans("0123456789", "０１２３４５６７８９")
+
+
+def _hours(fmt: str) -> list[str]:
+    return [fmt.format(h=str(h).translate(_ZEN)) for h in range(24)]
+
+
+# 時間別の CSV の見出し (歩数だけ末尾にカンマなし)
+STEP_HEADER = "日付,無効フラグ," + ",".join(_hours("{h}時歩数(歩)"))
+CAL_HEADER = "日付,無効フラグ," + "".join(
+    f"{h}時{kind}カロリー[{band}](kcal)," for h in _hours("{h}") for kind in ("歩行", "生活活動") for band in "高中低")
+EX_HEADER = "日付,無効フラグ," + "".join(
+    f"{h}時{kind}エクササイズ[{band}](Ex)," for h in _hours("{h}") for kind in ("歩行", "生活活動") for band in "高中")
+
 
 # ---------------------------------------------------------------- 丸め・書式
 
@@ -40,7 +57,13 @@ def calc_round(value: float) -> int:
 
 
 def round3(value: float) -> float:
-    return float(Decimal(repr(value)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP))
+    """小数3桁で四捨五入 (0 から遠い方へ)。参照データと同じく、
+    表示上の値ではなく実際の数 (0.5075 と見えても中身は 0.50749999…) を 1000 倍して丸める。"""
+    scaled = value * 1000.0
+    frac, whole = math.modf(scaled)
+    if abs(frac) >= 0.5:
+        whole += math.copysign(1.0, frac)
+    return whole / 1000.0
 
 
 def format3(value: float) -> str:
@@ -151,11 +174,12 @@ def one_min_csv(data: MeasuredData, day: int, user_id: str) -> str:
     return NL.join(lines) + NL
 
 
-def summary_line(data: MeasuredData, kind: np.ndarray, day: int, height: int, weight: int, bmr: int) -> str:
-    """サマリ1日分。
+def hourly(data: MeasuredData, kind: np.ndarray, day: int, bmr: int):
+    """1日分を時間帯ごとに集計する。
 
-    カロリーは 時間帯 × 強度(高:6METs以上/中:3以上/低) ごとに四捨五入してから合計、
-    エクササイズは 時間帯 × 強度(高/中) ごとに小数3桁で四捨五入してから合計する。
+    返り値: (歩行カロリー[24][高中低], 生活活動カロリー[24][高中低], 歩行Ex[24][高中], 生活活動Ex[24][高中],
+            強度ごとの秒数[0..8], 歩行の秒数)
+    強度は 高: 6METs以上 / 中: 3以上 / 低: それ未満。エクササイズは 3METs 以上だけ数える。
     """
     walk_cal = np.zeros((24, 3)); actv_cal = np.zeros((24, 3))
     walk_ex = np.zeros((24, 2)); actv_ex = np.zeros((24, 2))
@@ -180,7 +204,16 @@ def summary_line(data: MeasuredData, kind: np.ndarray, day: int, height: int, we
                 walk_cal[hour][cal_band] += cal
                 walk_ex[hour][ex_band] += ex
                 walk_sec += 10
+    return walk_cal, actv_cal, walk_ex, actv_ex, rank_sec, walk_sec
 
+
+def summary_line(data: MeasuredData, kind: np.ndarray, day: int, height: int, weight: int, bmr: int) -> str:
+    """サマリ1日分。
+
+    カロリーは 時間帯 × 強度(高:6METs以上/中:3以上/低) ごとに四捨五入してから合計、
+    エクササイズは 時間帯 × 強度(高/中) ごとに小数3桁で四捨五入してから合計する。
+    """
+    walk_cal, actv_cal, walk_ex, actv_ex, rank_sec, walk_sec = hourly(data, kind, day, bmr)
     walk_cal_sum = float(sum(calc_round(float(v)) for v in walk_cal.flat))
     actv_cal_sum = float(sum(calc_round(float(v)) for v in actv_cal.flat))
     walk_ex_sum = sum(round3(float(v)) for v in walk_ex.flat)
@@ -203,8 +236,20 @@ def summary_line(data: MeasuredData, kind: np.ndarray, day: int, height: int, we
     return ",".join(str(f) for f in fields)
 
 
+def hourly_lines(data: MeasuredData, kind: np.ndarray, day: int, bmr: int) -> tuple[str, str, str]:
+    """時間別の 歩数・カロリー・エクササイズ の1日分 (値ごとに末尾にカンマ)。"""
+    walk_cal, actv_cal, walk_ex, actv_ex, _, _ = hourly(data, kind, day, bmr)
+    head = f"{data.day(day):%Y/%m/%d},,"
+    steps = "".join(f"{int(v)}," for v in data.steps[day * 24:(day + 1) * 24])
+    cal = "".join(
+        "".join(f"{calc_round(float(arr[h][b]))}," for arr in (walk_cal, actv_cal) for b in range(3)) for h in range(24))
+    ex = "".join(
+        "".join(f"{format3(round3(float(arr[h][b])))}," for arr in (walk_ex, actv_ex) for b in range(2)) for h in range(24))
+    return head + steps, head + cal, head + ex
+
+
 def write_csv_folder(data: MeasuredData, folder: Path, user_id: str, height: int, weight: int, bmr: int) -> Path:
-    """サマリ・10秒METs・1分METs の CSV を folder に書く。"""
+    """サマリ・10秒METs・1分METs・時間別 (歩数・カロリー・エクササイズ) の CSV を folder に書く。"""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     kind = activity_kind(data.mets, data.action)
@@ -214,10 +259,16 @@ def write_csv_folder(data: MeasuredData, folder: Path, user_id: str, height: int
             f.write(text)
 
     summary = [user_id, "", SUMMARY_HEADER]
+    step_rows, cal_rows, ex_rows = [user_id, "", STEP_HEADER], [user_id, "", CAL_HEADER], [user_id, "", EX_HEADER]
     for day in range(data.n_days):
         stamp = f"{data.day(day):%Y%m%d}"
         write(f"{user_id}10SECMETS_{stamp}.csv", ten_sec_csv(data, kind, day, user_id))
         write(f"{user_id}METS_{stamp}.csv", one_min_csv(data, day, user_id))
         summary.append(summary_line(data, kind, day, height, weight, bmr))
+        step, cal, ex = hourly_lines(data, kind, day, bmr)
+        step_rows.append(step); cal_rows.append(cal); ex_rows.append(ex)
     write(f"{user_id}.csv", NL.join(summary) + NL)
+    write(f"{user_id}STEP.csv", NL.join(step_rows) + NL)
+    write(f"{user_id}CAL.csv", NL.join(cal_rows) + NL)
+    write(f"{user_id}EX.csv", NL.join(ex_rows) + NL)
     return folder

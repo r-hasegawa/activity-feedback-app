@@ -24,7 +24,7 @@ from .rawdata import DAY_BYTES, RawFile
 VENDOR_ID = 0x0590
 PRODUCT_ID = 0x0094
 REPORT_SIZE = 63         # レポートID を除いたレポートの長さ (記述子の Report Count 0x3F。ID 込みで 64 バイト)
-READ_CHUNK = 54          # 1 回の読み出しの最大 (これより大きいと 64 バイトのレポートに入らない)
+READ_CHUNK = 54          # 1 回の読み出しの最大 (これより大きいと 64 バイトのレポートに入らない。108 は実機で 0x6D エラー)
 DATA_ADDRESS = 0x1000    # 計測データの先頭アドレス
 INFO_ADDRESS = 0x0850    # 計測開始日時などの情報
 RESPONSE_TIMEOUT_MS = 2000
@@ -57,6 +57,39 @@ CMD_ABORT = _with_xor([0x08, 0x0F, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00])  # 08 0F
 
 def cmd_read(address: int, size: int) -> bytes:
     return _with_xor([0x08, 0x01, (address >> 16) & 0x3F, (address >> 8) & 0xFF, address & 0xFF, size, 0x00, 0x00])
+
+
+WRITE_FLAG = 0xC0          # 書き込みのとき、アドレスの上位バイトに付ける印 (読み出しは 0x00)
+
+
+def cmd_write(address: int, data: bytes) -> bytes:
+    """活動量計のメモリに書き込む命令 (読み出しの命令にアドレスの印とデータを足した形)。"""
+    return _with_xor([6 + len(data) + 2, 0x01, WRITE_FLAG | ((address >> 16) & 0x3F), (address >> 8) & 0xFF,
+                      address & 0xFF, len(data), *data, 0x00, 0x00])
+
+
+def _with_sum(values: list[int]) -> bytes:
+    """14 バイトの設定の後ろに、合計とその反転 (1 バイトずつ) を付けて 16 バイトにする。"""
+    total = sum(values) & 0xFF
+    return bytes(values + [total, total ^ 0xFF])
+
+
+SETTING_START_ADDRESS = 0x09F0   # 0 を書くと計測をやり直す
+TIME_ADDRESS = 0x0800            # 時刻
+SETTING_ADDRESS = 0x0810         # 記録方式・表示など
+MEMORY_STOP_AT_45_DAYS = 0       # 45 日で計測を止める
+MEMORY_OVERWRITE = 1             # 45 日を過ぎたら古い順に消して続ける
+
+
+def time_block(now: datetime) -> bytes:
+    """時刻の設定。秒は 0、続く 4・9・0 は固定値 (9 は日本時間の +9 時間と思われる)。"""
+    return _with_sum([now.year & 0xFF, now.year >> 8, now.month, now.day, now.hour, now.minute, 0,
+                      4, 9, 0, 0xFF, 0xFF, 0xFF, 0xFF])
+
+
+def setting_block(memory_type: int) -> bytes:
+    """記録方式と表示。表示は「時刻・歩数・METs」(1)、気圧・Bluetooth・ブザーは使わない (0)。"""
+    return _with_sum([memory_type, 1, 0, 0, 0] + [0xFF] * 9)
 
 
 def _hex(data: bytes) -> str:
@@ -202,15 +235,20 @@ class Tray:
         """前の命令への返事が遅れて届いて残っていたら捨てる (次の命令の返事と取り違えないように)。"""
         for _ in range(8):
             try:
-                data = bytes(self.dev.read(REPORT_SIZE + 1, 0))
+                # 待ち時間は 1 ミリ秒。0 を渡すと「返事が来るまでずっと待つ」になり、止まってしまう
+                data = bytes(self.dev.read(REPORT_SIZE + 1, 1))
             except Exception:
                 return
             if not data:
                 return
             self.recent.append(f"late: {_hex(data[:16])}")
 
-    def transceive(self, command: bytes, retry: int = RETRY) -> bytes:
-        """命令を送り、応答フレーム (先頭が長さ) を返す。"""
+    def transceive(self, command: bytes, retry: int = RETRY, wait: float | None = None) -> bytes:
+        """命令を送り、応答フレーム (先頭が長さ) を返す。
+
+        wait: 送ってから読みに行くまで待つ秒数 (省略すると WAIT_BEFORE_READ)。読むときは返事が届くまで待つので、
+        計測データの読み出しでは 0 にする (実機で 1 回 107 → 53 ミリ秒、600 回続けても失敗なし・同じデータ)。
+        """
         last_error = "応答がありません"
         for attempt in range(retry):
             self._discard_late_replies()
@@ -218,7 +256,7 @@ class Tray:
             self.recent.append(f"send: {_hex(command)}")
             if self.dev.write(report) < 0:
                 raise DeviceError("USB 通信トレイへの送信に失敗しました。")
-            time.sleep(WAIT_BEFORE_READ)
+            time.sleep(WAIT_BEFORE_READ if wait is None else wait)
             data = bytes(self.dev.read(REPORT_SIZE + 1, RESPONSE_TIMEOUT_MS))
             self.recent.append(f"recv: {_hex(data[:48])}")
             if not data:
@@ -324,6 +362,57 @@ def download(on_progress: Callable[[int, int], None] | None = None,
         tray.close()
 
 
+class MeterInfo:
+    """活動量計に入っている計測の範囲。start が None なら計測データなし。"""
+
+    def __init__(self, start: datetime | None, end: datetime | None, data_days: int):
+        self.start, self.end, self.data_days = start, end, data_days
+
+    @property
+    def has_data(self) -> bool:
+        return self.start is not None and self.data_days > 0
+
+
+def read_info(tray: "Tray") -> MeterInfo:
+    """計測開始日時と日数を読む (準備命令のあとに使う。中身は変えない)。"""
+    res = _require(tray.transceive(cmd_read(INFO_ADDRESS, 0x20)), 29)
+    year = res[23] * 256 + res[22]
+    try:
+        start = datetime(year, res[24], res[25], res[26], res[27], res[28])
+    except ValueError:
+        return MeterInfo(None, None, 0)
+    full_days = res[11] * 256 + res[10]
+    pos5min = res[13] * 256 + res[12]
+    end = start + timedelta(days=full_days, minutes=5 * pos5min)
+    return MeterInfo(start, end, full_days + (1 if pos5min > 0 else 0))
+
+
+def wait_for_safe_time(now: Callable[[], datetime] = datetime.now, on_wait: Callable[[int], None] | None = None,
+                       sleep: Callable[[float], None] = time.sleep) -> None:
+    """毎時 59 分 49 秒〜0 分の間は書き込まない (時の変わり目と重なると時刻がずれるおそれがあるため)。"""
+    t = now()
+    if t.minute == 59 and t.second >= 49:
+        wait = 60 - t.second + 1
+        if on_wait:
+            on_wait(wait)
+        sleep(wait)
+
+
+def start_measurement(tray: "Tray", memory_type: int, now: datetime | None = None) -> datetime:
+    """準備命令が通ったあとの活動量計に、時刻と計測設定を書き込んで計測をやり直させる。
+
+    活動量計の中の前の計測データは読めなくなる。書き込んだ時刻 (秒は 0) を返す。
+    """
+    now = (now or datetime.now()).replace(second=0, microsecond=0)
+    tray.transceive(cmd_write(SETTING_START_ADDRESS, bytes([0])))
+    tray.transceive(cmd_write(TIME_ADDRESS, time_block(now)))
+    tray.transceive(cmd_write(SETTING_ADDRESS, setting_block(memory_type)))
+    tray.transceive(CMD_END)
+    time.sleep(1.0)   # 活動量計が設定を仕上げる間
+    log.info("測定開始を書き込み: %s (記録方式 %d)", now, memory_type)
+    return now
+
+
 def read_after_setup(tray: "Tray", serial: str,
                      on_progress: Callable[[int, int], None] | None = None,
                      on_info: Callable[[str, datetime, datetime], None] | None = None) -> RawFile:
@@ -351,7 +440,7 @@ def read_after_setup(tray: "Tray", serial: str,
     address = DATA_ADDRESS
     while len(memory) < total:
         size = min(READ_CHUNK, total - len(memory))
-        res = _require(tray.transceive(cmd_read(address, size)), 6 + size)
+        res = _require(tray.transceive(cmd_read(address, size), wait=0), 6 + size)
         memory += res[6:6 + size]
         address += size
         if on_progress:

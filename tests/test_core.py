@@ -60,7 +60,7 @@ def test_activity_kind():
     assert activity_kind(mets, action).tolist() == [0, 0, 1, 1, 2, 1]
 
 
-def test_commands_match_android_app():
+def test_commands():
     assert device.CMD_SETUP == bytes([8, 0, 0, 0, 0, 16, 0, 24])
     assert device.CMD_END == bytes([8, 15, 0, 0, 0, 0, 0, 7])
     assert device.cmd_read(0x0850, 0x20) == bytes([8, 1, 0, 8, 80, 32, 0, 113])
@@ -98,3 +98,85 @@ def test_summary_line_format():
     assert f[0] == "2026/11/24" and f[1] == "火" and len(f) == 26 and f[-1] == "24040145"
     assert f[11] == "240"          # 歩数 10 × 24
     assert f[15] == "1440"         # 活動時間3 = 24時間
+
+
+@pytest.mark.skipif(not LEGACY_TESTDATA.exists(), reason="FEEDBACK_REFERENCE_DATA が未設定")
+def test_hourly_calorie_and_ex_match_legacy_output():
+    """時間別のカロリー・エクササイズが、参照データ ([ID]CAL.csv / [ID]EX.csv) と1文字も違わないこと。"""
+    from feedback_app.export import ACTION_NAME, hourly_lines
+    checked = 0
+    for cal_file in sorted(glob.glob(str(LEGACY_TESTDATA / "**" / "*CAL.csv"), recursive=True)):
+        folder, uid = Path(cal_file).parent, Path(cal_file).name[:-len("CAL.csv")]
+        read = lambda p: open(p, encoding="cp932").read().replace('"', "").splitlines()   # Excel で保存し直したものは引用符付き
+        if not (folder / f"{uid}.csv").exists() or not (folder / f"{uid}EX.csv").exists():
+            continue
+        bmr = {r.split(",")[0]: int(r.split(",")[24]) for r in read(folder / f"{uid}.csv")[3:] if r}
+        cal_ref = {r.split(",")[0]: r for r in read(cal_file)[3:] if r}
+        ex_ref = {r.split(",")[0]: r for r in read(folder / f"{uid}EX.csv")[3:] if r}
+        for f10 in sorted(folder.glob(f"{uid}10SECMETS_*.csv")):
+            rows = read(f10)
+            day, rows10 = rows[1], rows[4:]
+            if len(rows10) != 8640 or day not in cal_ref or day not in bmr:
+                continue
+            mets = np.array([float(r.split(",")[1]) for r in rows10])
+            kind = np.array([ACTION_NAME.index(r.split(",")[2]) for r in rows10])
+            d = datetime.strptime(day, "%Y/%m/%d")
+            data = MeasuredData("x", d, d, 1, np.zeros(24, int), mets, kind)
+            _, cal, ex = hourly_lines(data, kind, 0, bmr[day])
+            assert cal == cal_ref[day], (f10, day)
+            assert ex == ex_ref[day], (f10, day)
+            checked += 1
+    assert checked > 0
+
+
+def test_hourly_csv_files(tmp_path):
+    from feedback_app.export import write_csv_folder
+    raw = RawFile("24040145", datetime(2026, 11, 24, 0, 0), datetime(2026, 11, 24, 23, 55),
+                  datetime(2026, 11, 25), [make_day(0x1E, 0b11)])  # 3.0 METs 歩行 一日中、1時間に10歩
+    write_csv_folder(to_measured(raw), tmp_path, "U1", 170, 60, 1500)
+    step = (tmp_path / "U1STEP.csv").read_bytes().decode("cp932").split("\r\n")
+    assert step[0] == "U1" and step[1] == "" and step[2].startswith("日付,無効フラグ,０時歩数(歩),")
+    assert step[3] == "2026/11/24,," + "10," * 24
+    cal = (tmp_path / "U1CAL.csv").read_bytes().decode("cp932").split("\r\n")
+    assert cal[3].startswith("2026/11/24,,") and cal[3].count(",") == 2 + 24 * 6
+    ex = (tmp_path / "U1EX.csv").read_bytes().decode("cp932").split("\r\n")
+    assert ex[3].count(",") == 2 + 24 * 4 and ex[3].split(",")[2:6] == ["0", "3", "0", "0"]   # 3METs×1時間 = 3Ex (歩行・中)
+
+
+def _reference_setting_commands(now, memory_type, display_mode=1):
+    """計測設定の命令を、符号付きのバイトで別に組み立てたもの (照合用)。"""
+    def b(v):
+        return ((v + 128) % 256) - 128
+    c1 = [24, 1, -64, 8, 0, 16, b(now.year), b(now.year >> 8), now.month, now.day, now.hour, now.minute, 0,
+          4, 9, 0, -1, -1, -1, -1, 0, 0, 0, 0]
+    total = sum(c1[6:20])
+    c1[20] = b(total); c1[21] = b(total ^ 0xFF)
+    x = 0
+    for v in c1[:-1]:
+        x ^= v
+    c1[-1] = b(x)
+    c2 = [24, 1, -64, 8, 16, 16, memory_type, display_mode, 0, 0, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -8, 7, 0, 0]
+    s = memory_type + display_mode
+    c2[-4] = b(s - 9); c2[-3] = b(8 - s)
+    x = 0
+    for v in c2[:-1]:
+        x ^= v
+    c2[-1] = b(x)
+    return bytes(v & 0xFF for v in c1), bytes(v & 0xFF for v in c2)
+
+
+def test_start_measurement_commands():
+    assert device.cmd_write(device.SETTING_START_ADDRESS, bytes([0])) == bytes([9, 1, 0xC0, 9, 0xF0, 1, 0, 0, 0x30])
+    for now in (datetime(2026, 12, 18, 13, 5), datetime(2027, 1, 1, 0, 0), datetime(2026, 2, 28, 23, 59)):
+        for memory in (device.MEMORY_STOP_AT_45_DAYS, device.MEMORY_OVERWRITE):
+            c1, c2 = _reference_setting_commands(now, memory)
+            assert device.cmd_write(device.TIME_ADDRESS, device.time_block(now)) == c1
+            assert device.cmd_write(device.SETTING_ADDRESS, device.setting_block(memory)) == c2
+
+
+def test_wait_for_safe_time():
+    slept = []
+    device.wait_for_safe_time(lambda: datetime(2026, 1, 1, 9, 59, 48), sleep=slept.append)
+    assert slept == []
+    device.wait_for_safe_time(lambda: datetime(2026, 1, 1, 9, 59, 50), sleep=slept.append)
+    assert slept == [11]
