@@ -22,7 +22,7 @@ def translocated() -> bool:
     アプリの隣に output/ などを作れないので、起動せずに移し方を案内する。
     """
     return (getattr(sys, "frozen", False) and sys.platform == "darwin"
-            and "/AppTranslocation/" in str(Path(sys.executable).resolve()))
+            and "/AppTranslocation/" in sys.executable)
 
 
 TRANSLOCATED_MESSAGE = (
