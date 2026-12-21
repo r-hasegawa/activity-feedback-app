@@ -686,6 +686,13 @@ def _single_instance():
 
 
 def main():
+    if paths.translocated():
+        # 一時フォルダは書き込めず、ログも作れないので、案内だけ出して終わる
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror(version.TITLE, paths.TRANSLOCATED_MESSAGE)
+        root.destroy()
+        return
     log_path = setup_logging()
     lock = _single_instance()
     if lock is None:

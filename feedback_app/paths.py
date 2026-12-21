@@ -15,6 +15,24 @@ def app_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def translocated() -> bool:
+    """Mac で、ダウンロードしたままのアプリが読み取り専用の一時フォルダ (App Translocation) から起動されたか。
+
+    ネットから来た印 (quarantine) の付いた .app を、Finder で移さずにその場で開くとこうなる。
+    アプリの隣に output/ などを作れないので、起動せずに移し方を案内する。
+    """
+    return (getattr(sys, "frozen", False) and sys.platform == "darwin"
+            and "/AppTranslocation/" in str(Path(sys.executable).resolve()))
+
+
+TRANSLOCATED_MESSAGE = (
+    "このままの場所では起動できません。\n\n"
+    "Finder で FeedbackApp を「ダウンロード」以外のフォルダ (デスクトップや「アプリケーション」など) に"
+    "ドラッグして移してから、もう一度開いてください。\n"
+    "出力 (output) やテンプレート (templates) のフォルダは、移した先のアプリの隣に作られます。"
+)
+
+
 def assets_dir() -> Path:
     """フォントと見本テンプレートのフォルダ。ビルド版では実行ファイルに同梱されたものを使う。"""
     bundled = getattr(sys, "_MEIPASS", None)

@@ -169,6 +169,11 @@ Run workflow のときに「Releases に置く版」へ `v1.0.0` のような版
 できてから Releases にも置く。こちらはログインなしでダウンロードでき、消えない。いつも最新を取れる URL:
 - Windows: `https://github.com/r-hasegawa/activity-feedback-app/releases/latest/download/FeedbackApp-windows.exe`
 - Mac: `https://github.com/r-hasegawa/activity-feedback-app/releases/latest/download/FeedbackApp-mac.zip`
+
+Mac では、ダウンロードして展開した `FeedbackApp.app` を、Finder で「ダウンロード」以外のフォルダ (デスクトップや
+「アプリケーション」など) にドラッグして移してから開く。ダウンロードしたままの場所で開くと、macOS がアプリを
+読み取り専用の一時フォルダに移して起動するため (App Translocation)、隣に `output/` などを作れない。
+このときアプリは起動せず、移し方の案内を出して終わる。
 アプリのバージョンは、ウィンドウのタイトルとログの起動の行 (`start v1.0.4 …`) に出る。Releases に置かない
 ビルドは「開発版 (commit の先頭 7 文字)」、手元で `main.py` から動かすと「開発版」。
 

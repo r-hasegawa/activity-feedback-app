@@ -185,3 +185,27 @@ def test_wait_for_safe_time():
 def test_version_shown_in_title():
     from feedback_app import version
     assert version.VERSION and version.TITLE == f"{version.APP_NAME} {version.VERSION}"
+
+
+def test_detects_mac_app_started_from_translocation(monkeypatch):
+    """ダウンロードしたまま開いた .app (一時フォルダから起動) を見分け、案内だけ出して終わる。"""
+    import sys
+    from feedback_app import gui, paths
+    moved = "/private/var/folders/xx/T/AppTranslocation/ABCD/d/FeedbackApp.app/Contents/MacOS/FeedbackApp"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "executable", moved)
+    assert paths.translocated()
+    monkeypatch.setattr(sys, "executable", "/Users/someone/Desktop/FeedbackApp.app/Contents/MacOS/FeedbackApp")
+    assert not paths.translocated()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "executable", moved)
+    assert not paths.translocated()
+
+    shown = []
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(gui, "setup_logging", lambda: pytest.fail("一時フォルダにログを作ろうとした"))
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda title, msg: shown.append(msg))
+    monkeypatch.setattr(gui.tk, "Tk", lambda: type("R", (), {"withdraw": lambda s: None, "destroy": lambda s: None})())
+    gui.main()
+    assert shown == [paths.TRANSLOCATED_MESSAGE]
