@@ -318,3 +318,48 @@ def test_register_tab_shows_what_happened_to_placed_sensor(tmp_path):
     assert led.number_of("11110004") == "4" and tab.serial_var.get() == "センサ 11110005 の管理番号:"
     gui_multi.RegisterTab.skip(tab)
     assert led.number_of("11110005") is None and tab.serial_var.get().startswith("センサ 11110005 はあとで登録します")
+
+
+def test_progress_survives_moving_the_output_folder(tmp_path, monkeypatch):
+    """進行状況の場所は output からの相対パス。フォルダごと別の場所 (別の PC) に移しても、PDF も生データも見つかる。
+    前の版の絶対パスの記録 (Windows の C:\\...) も、移した先の rawData/ と PDF/ で同じ名前のファイルを探す。"""
+    import json
+    import shutil
+    from pathlib import Path
+
+    first = tmp_path / "pc1"
+    first.mkdir()
+    monkeypatch.setattr(paths, "output_dir", lambda: first / "output")
+    roster, tpl = _done_session(first, ["1,山田 太郎,,1960/4/1,男性,165,60", "2,佐藤 花子,,1970/1/1,女性,150,48"])
+    state_file = first / "output" / "まとめて作成" / "名簿" / "進行状況.json"
+    text = state_file.read_text(encoding="utf-8")
+    assert str(first) not in text and '"raw_file": "rawData/11110001_' in text
+
+    def reopen(where):
+        monkeypatch.setattr(paths, "output_dir", lambda: where / "output")
+        s = BatchSession(where / "名簿.csv", tpl, True, SensorLedger(where / "sensors.csv"))
+        try:
+            for n in ("1", "2"):
+                row = s.rows[n]
+                assert row.status in FINISHED
+                assert Path(row.pdf).exists() and Path(row.pdf).is_relative_to(where), row.pdf
+                assert Path(row.raw_file).exists() and Path(row.raw_file).is_relative_to(where), row.raw_file
+            assert s.remake_pdfs(tpl, True) == 2   # 生データから作り直せる
+            _wait(s)
+        finally:
+            s.close()
+
+    moved = tmp_path / "pc2"
+    shutil.copytree(first, moved)
+    shutil.rmtree(first)
+    reopen(moved)
+
+    # 前の版の記録: Windows の絶対パス
+    state_file = moved / "output" / "まとめて作成" / "名簿" / "進行状況.json"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    for row in state["rows"].values():
+        row["raw_file"] = "C:\\Users\\Owner\\Desktop\\活動量フィードバック\\output\\" + row["raw_file"].replace("/", "\\")
+        row["pdf"] = "C:\\Users\\Owner\\Desktop\\活動量フィードバック\\output\\" + row["pdf"].replace("/", "\\")
+    state_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    reopen(moved)
+    assert "C:\\\\Users" not in state_file.read_text(encoding="utf-8")   # 書き直すときは相対パスになる

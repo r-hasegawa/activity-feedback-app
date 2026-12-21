@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import tkinter as tk
 from datetime import datetime, timedelta
+from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import device, paths, pipeline
@@ -199,12 +200,17 @@ class BatchTab(ttk.Frame):
 
     # ------------------------------------------------------------ 名簿
 
+    def _roster_dir(self) -> str:
+        """名簿を選ぶ画面で最初に出すフォルダ。前に開いたフォルダが無くなっていれば (別の PC など) アプリの場所。"""
+        last = self.app.settings.get("roster_dir")
+        return last if last and Path(last).is_dir() else str(paths.app_dir())
+
     def open_roster(self):
         if self.app.manager_busy():
             messagebox.showwarning("確認", "抽出中は名簿を切り替えられません。抽出が終わってから開いてください。")
             return
         path = filedialog.askopenfilename(title="名簿 (CSV) を選択", filetypes=[("CSV", "*.csv")],
-                                          initialdir=self.app.settings.get("roster_dir") or str(paths.app_dir()))
+                                          initialdir=self._roster_dir())
         if not path:
             return
         tpl = self.app.current_template()

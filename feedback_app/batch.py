@@ -21,7 +21,7 @@ import queue
 import shutil
 import threading
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable
 
 from . import paths, pipeline
@@ -43,6 +43,33 @@ FINISHED = (DONE, NO_DATA)
 STATE_FILE = "進行状況.json"
 PDF_FAILED = "PDF を作れませんでした"   # この言葉で始まる「要対応」は、抽出済みで PDF だけ作り直せばよい
 SAVED_KEYS = ("name", "birth", "status", "serial", "message", "raw_file", "pdf", "note")
+
+
+def _saved_path(path: str) -> str:
+    """進行状況に書く場所: output フォルダの中なら、そこからの相対パス (フォルダごと別の PC に移しても使える)。"""
+    if not path:
+        return ""
+    try:
+        return Path(path).relative_to(paths.output_dir()).as_posix()
+    except ValueError:
+        return path
+
+
+def _loaded_path(text: str, fallback: Path) -> str:
+    """進行状況に書かれた場所を、今の output フォルダで引き直す。
+
+    相対パスは今の output フォルダから。絶対パス (前の版の記録) は、そこに無ければ (別の PC や
+    別の場所に移したとき) fallback のフォルダで同じファイル名を探す。見つからなければそのまま返す。
+    """
+    if not text:
+        return ""
+    win, posix = PureWindowsPath(text), PurePosixPath(text)
+    if not (win.drive or posix.is_absolute()):
+        return str(paths.output_dir() / posix)
+    if Path(text).exists():
+        return text
+    moved = fallback / (win.name if "\\" in text else posix.name)
+    return str(moved) if moved.exists() else text
 
 
 class AlreadyDone(Exception):
@@ -150,24 +177,29 @@ class BatchSession:
                 continue  # 別の人の記録は引き継がない
             for k in ("status", "serial", "message", "raw_file", "pdf", "note"):
                 setattr(row, k, saved.get(k, getattr(row, k)))
+            row.raw_file = _loaded_path(row.raw_file, pipeline.raw_dir())
+            row.pdf = _loaded_path(row.pdf, self.folder / "PDF")
             if row.status == READING:                     # 抽出の途中で閉じた
                 row.status, row.message = PENDING, "前回、抽出の途中で終了しました。もう一度置いてください。"
             elif row.status == MAKING and row.raw_file:   # PDF の途中で閉じた
                 self._jobs.put((number, False))
         for serial, saved in state.get("unassigned", {}).items():
             if saved.get("raw_file"):
-                u = Unassigned(serial, saved["raw_file"], saved.get("number", ""), saved.get("status", ""), saved.get("message", ""),
+                u = Unassigned(serial, _loaded_path(saved["raw_file"], pipeline.raw_dir()), saved.get("number", ""), saved.get("status", ""), saved.get("message", ""),
                                note=saved.get("note", ""))
                 self.unassigned[serial] = u
         self._rematch_unassigned()
 
     def _save_state(self):
-        state = {
-            "roster": str(self.roster_path),
-            "rows": {n: {k: v for k, v in asdict(r).items() if k in SAVED_KEYS}
-                     for n, r in self.rows.items() if r.status != PENDING or r.message},
-            "unassigned": {s: asdict(u) for s, u in self.unassigned.items() if u.raw_file},
-        }
+        rows = {}
+        for n, r in self.rows.items():
+            if r.status != PENDING or r.message:
+                rows[n] = {k: v for k, v in asdict(r).items() if k in SAVED_KEYS}
+                rows[n]["raw_file"], rows[n]["pdf"] = _saved_path(r.raw_file), _saved_path(r.pdf)
+        unassigned = {s: {**asdict(u), "raw_file": _saved_path(u.raw_file)}
+                      for s, u in self.unassigned.items() if u.raw_file}
+        # 場所はどれも output フォルダからの相対パス。名簿はファイル名だけ (記録用で、読むときは使わない)
+        state = {"roster": self.roster_path.name, "rows": rows, "unassigned": unassigned}
         tmp = self.folder / (STATE_FILE + ".tmp")
         tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(self.folder / STATE_FILE)
