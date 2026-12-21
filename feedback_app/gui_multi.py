@@ -16,6 +16,20 @@ from .sensors import SensorError, SensorLedger, normalize_number
 
 log = logging.getLogger(__name__)
 
+def wrap_to_width(label: ttk.Label) -> ttk.Label:
+    """文を、置かれた枠の幅で折り返す (枠より長い文の右側が切れて見えなくならないように)。
+
+    label は fill="x" (grid なら sticky="ew" で列に weight) で置き、枠の幅いっぱいを使えるようにしておく。
+    """
+    def fit(event):
+        width = max(event.width - 4, 80)
+        if label.cget("wraplength") != width:
+            label.configure(wraplength=width)
+    label.configure(wraplength=1)      # 文の長さで枠を押し広げない
+    label.bind("<Configure>", fit, add="+")
+    return label
+
+
 TRAY_TEXT = {
     "empty": "活動量計を置いてください",
     "reading": "",
@@ -29,7 +43,7 @@ TRAY_TEXT = {
 class TrayPanel(ttk.LabelFrame):
     """トレイごとの様子 (1台1行)。"""
 
-    SEARCHING = "USB 通信トレイを探しています… (つながっていなければ USB ケーブルを確認してください)"
+    SEARCHING = "通信トレイを探しています… (見つからなければ USB ケーブルを確認)"
 
     def __init__(self, parent, on_reconnect=None):
         super().__init__(parent, text="USB 通信トレイ")
@@ -39,16 +53,16 @@ class TrayPanel(ttk.LabelFrame):
             bar.pack(fill="x", padx=8, pady=(2, 0))
             self.btn_reconnect = ttk.Button(bar, text="通信トレイをつなぎ直す", command=on_reconnect)
             self.btn_reconnect.pack(side="right")
-        self.none = ttk.Label(self, text=self.SEARCHING, foreground="gray")
-        self.none.pack(anchor="w", padx=8, pady=4)
+        self.none = wrap_to_width(ttk.Label(self, text=self.SEARCHING, foreground="gray"))
+        self.none.pack(fill="x", padx=8, pady=4)
 
     def show_reconnecting(self):
         """行を全部消して、番号を振り直せるようにする。"""
         for _var, _bar, label in self.rows.values():
             label.master.destroy()
         self.rows.clear()
-        self.none.configure(text="つなぎ直しています… (前の接続が終わるのを待っています)")
-        self.none.pack(anchor="w", padx=8, pady=4)
+        self.none.configure(text="つなぎ直しています…")
+        self.none.pack(fill="x", padx=8, pady=4)
 
     def reconnected(self):
         self.none.configure(text=self.SEARCHING)
@@ -68,7 +82,7 @@ class TrayPanel(ttk.LabelFrame):
             bar = ttk.Progressbar(frame, length=140, maximum=1)
             bar.pack(side="left", padx=6)
             var = tk.StringVar()
-            label = ttk.Label(frame, textvariable=var)
+            label = wrap_to_width(ttk.Label(frame, textvariable=var))
             label.pack(side="left", fill="x", expand=True)
             self.rows[no] = (var, bar, label)
         var, bar, label = self.rows[no]
@@ -131,8 +145,8 @@ class BatchTab(ttk.Frame):
         top.pack(fill="x", padx=8, pady=(8, 4))
         ttk.Button(top, text="名簿を開く…", command=self.open_roster).pack(side="left")
         ttk.Button(top, text="空の名簿を保存…", command=self.save_blank).pack(side="left", padx=4)
-        self.roster_label = tk.StringVar(value="名簿 (CSV) を開いてください。列: 管理番号,氏名,ID,生年月日,性別,身長,体重")
-        ttk.Label(top, textvariable=self.roster_label).pack(side="left", padx=8)
+        self.roster_label = tk.StringVar(value="名簿 (CSV) を開いてください")
+        wrap_to_width(ttk.Label(top, textvariable=self.roster_label)).pack(side="left", fill="x", expand=True, padx=8)
 
         self.trays = TrayPanel(self, on_reconnect=app.reconnect_trays)
         self.trays.pack(fill="x", padx=8, pady=4)
@@ -177,11 +191,10 @@ class BatchTab(ttk.Frame):
         ttk.Label(pbtns, text="印刷:").pack(side="left")
         ttk.Button(pbtns, text="選んだ人を印刷", command=self.print_selected).pack(side="left", padx=4)
         ttk.Button(pbtns, text="完了した全員を印刷 (管理番号順)", command=self.print_all).pack(side="left", padx=4)
-        ttk.Label(pbtns, text="表で Shift / ⌘(Ctrl) を押しながらクリックすると、何人も選べます",
-                  foreground="gray").pack(side="left", padx=8)
-        ttk.Label(self, text="完了したトレイから活動量計を外し、次の活動量計を置いてください。"
-                             "ダブルクリック: 完了した人は PDF を開く / 未割り当てのセンサは管理番号を入力",
-                  foreground="gray").pack(side="bottom", anchor="w", padx=8, pady=(0, 6), before=pbtns)
+        wrap_to_width(ttk.Label(pbtns, text="Shift / ⌘(Ctrl) + クリックで複数選択",
+                                foreground="gray")).pack(side="left", fill="x", expand=True, padx=8)
+        wrap_to_width(ttk.Label(self, text="完了したら外して次を置く。ダブルクリック: PDF を開く / 管理番号を入力",
+                                foreground="gray")).pack(side="bottom", fill="x", padx=8, pady=(0, 6), before=pbtns)
         self.refresh()
 
     # ------------------------------------------------------------ 名簿
@@ -493,9 +506,9 @@ class RegisterTab(ttk.Frame):
         self.app = app
         self.handler = RegisterHandler(app.ledger, app.events)
         self.pending: list[str] = []   # 管理番号の入力待ちのシリアル番号
+        self.idle_text = "センサを置いてください"   # 入力待ちがないときの表示 (直前に置いた・登録したセンサ)
 
-        ttk.Label(self, text="センサを通信トレイに置くと、シリアル番号を読み取ります (数秒)。"
-                             "シールの管理番号を入力して Enter を押してください。", wraplength=760).pack(anchor="w", padx=8, pady=(8, 4))
+        wrap_to_width(ttk.Label(self, text="センサをトレイに置き、シールの管理番号を入力して Enter")).pack(fill="x", padx=8, pady=(8, 4))
         self.trays = TrayPanel(self, on_reconnect=app.reconnect_trays)
         self.trays.pack(fill="x", padx=8, pady=4)
 
@@ -508,9 +521,10 @@ class RegisterTab(ttk.Frame):
         self.entry.pack(side="left", padx=4)
         self.entry.bind("<Return>", lambda _e: self.register())
         ttk.Button(box, text="登録", command=self.register).pack(side="left", padx=4)
-        ttk.Button(box, text="飛ばす", command=self.skip).pack(side="left", padx=4)
+        ttk.Button(box, text="あとで登録", command=self.skip).pack(side="left", padx=4)
         self.queue_var = tk.StringVar()
-        ttk.Label(box, textvariable=self.queue_var, foreground="gray").pack(side="left", padx=8)
+        wrap_to_width(ttk.Label(box, textvariable=self.queue_var, foreground="gray")).pack(
+            side="left", fill="x", expand=True, padx=8)
 
         lf = ttk.LabelFrame(self, text=f"センサ台帳 ({app.ledger.path})")
         lf.pack(fill="both", expand=True, padx=8, pady=(0, 4))
@@ -550,6 +564,7 @@ class RegisterTab(ttk.Frame):
     def on_serial(self, serial: str, tray_no: int):
         number = self.app.ledger.number_of(serial)
         if number:
+            self.idle_text = f"センサ {serial} は登録済み (管理番号 {number})"
             self.refresh(highlight=serial)
             self.app.log(f"トレイ{tray_no}: センサ {serial} は管理番号 {number} で登録済みです")
             return
@@ -564,7 +579,7 @@ class RegisterTab(ttk.Frame):
             self.entry.state(["!disabled"])
             self.entry.focus_set()
         else:
-            self.serial_var.set("センサを置いてください")
+            self.serial_var.set(self.idle_text)
             self.number_var.set("")
         rest = len(self.pending) - 1
         self.queue_var.set(f"ほかに入力待ち {rest} 台: {', '.join(self.pending[1:4])}" if rest > 0 else "")
@@ -585,13 +600,15 @@ class RegisterTab(ttk.Frame):
                 return
             sensor = self.app.ledger.register(text, serial, replace=True)
         self.app.log(f"登録: 管理番号 {sensor.number} = センサ {serial}")
+        self.idle_text = f"センサ {serial} を管理番号 {sensor.number} で登録しました"
         self.pending.pop(0)
         self.number_var.set("")
         self.refresh(highlight=serial)
 
     def skip(self):
         if self.pending:
-            self.pending.pop(0)
+            serial = self.pending.pop(0)
+            self.idle_text = f"センサ {serial} はあとで登録します"
             self.number_var.set("")
             self._show_pending()
 
@@ -695,9 +712,8 @@ class StartTab(ttk.Frame):
         super().__init__(parent)
         self.app = app
         self.handler = StartHandler(app.ledger, app.events)
-        ttk.Label(self, text="活動量計を通信トレイに置くと、時計を合わせて測定を開始します (数秒)。"
-                             "このアプリでまだ抽出していないデータが入っているものは、消さないように止めます。",
-                  wraplength=760).pack(anchor="w", padx=8, pady=(8, 4))
+        wrap_to_width(ttk.Label(self, text="トレイに置くと測定を開始します。未抽出のデータがあるものは止めます")
+                      ).pack(fill="x", padx=8, pady=(8, 4))
         self.trays = TrayPanel(self, on_reconnect=app.reconnect_trays)
         self.trays.pack(fill="x", padx=8, pady=4)
 
@@ -711,10 +727,10 @@ class StartTab(ttk.Frame):
         for value, text in MEMORY_CHOICES:
             ttk.Radiobutton(row, text=text, value=value, variable=self.memory,
                             command=self._options_changed).pack(side="left", padx=6)
-        ttk.Label(box, text="本体の表示: 時刻・歩数・METs   /   時計: このパソコンの時刻に合わせる",
-                  foreground="gray").pack(anchor="w", padx=8, pady=2)
+        wrap_to_width(ttk.Label(box, text="本体の表示: 時刻・歩数・METs / 時計: PC の時刻",
+                                foreground="gray")).pack(fill="x", padx=8, pady=2)
         self.force = tk.BooleanVar(value=False)
-        ttk.Checkbutton(box, text="抽出していないデータがあっても開始する (そのデータは消えて、元に戻せません)",
+        ttk.Checkbutton(box, text="抽出していないデータがあっても開始する (データは消えます)",
                         variable=self.force, command=self._options_changed).pack(anchor="w", padx=8, pady=(0, 6))
 
         lf = ttk.LabelFrame(self, text="この画面で処理した活動量計")

@@ -189,7 +189,7 @@ kbd { background: #eee; border: 1px solid #ccc; border-radius: 3px; padding: 0 4
     <li>右上の「表示する場合」を切り替えると、その人の結果のときに実際に出る部品だけが見えます。</li>
     <li>「データなし」のページは、有効なデータが1日も無い人に出すページです。</li>
     <li>「保存 (zip)」で保存します。zip をアプリと同じフォルダの <b>templates</b> に入れると、
-        アプリの「レポートのテンプレート」に出てきます。アプリの「試し刷り」で、すべての場合の PDF を確認してください。</li>
+        アプリの「レポートのテンプレート」に出てきます。アプリの「PDF 試作」で、すべての場合の PDF を確認してください。</li>
   </ol>
   <p class="hint">複数選ぶ: <kbd>Shift</kbd> を押しながらクリック (部品の一覧でも同じ) / <kbd>⌘/Ctrl</kbd>+<kbd>A</kbd> すべて選ぶ。
      選んだ部品はまとめて動かしたり、右の欄で揃えたりできます。</p>
@@ -230,7 +230,7 @@ const VARIABLES = {
 const NO_DATA_VARS = ["name", "age", "target_group", "ex_target", "steps_target"];
 const TYPE_LABEL = { text: "文章", image: "画像", rect: "四角", chart: "グラフ" };
 
-// 「表示する場合」: アプリの試し刷り (preview.py) と同じ6つの場合
+// 「表示する場合」: アプリの PDF 試作 (preview.py) と同じ6つの場合
 const BASE_VARS = { name: "見本 花子", age: "45", target_group: "18〜64歳", ex_target: "23", steps_target: "8,000",
   period_start: "6月6日(土)", period_end: "6月12日(金)", mvpa_avg: "42" };
 const CASES = [

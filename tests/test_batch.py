@@ -288,3 +288,33 @@ def test_change_number_of_registered_sensor(tmp_path, monkeypatch):
     assert change("5", True) == ("5", "2")
     assert change("2", True) == ("2", None) and "11110002 は未登録に戻ります" in asked[0]
     assert SensorLedger(tmp_path / "sensors.csv").number_of("11110001") == "2"
+
+
+def test_register_tab_shows_what_happened_to_placed_sensor(tmp_path):
+    """置いたセンサが登録済みならそう出す。登録した・あとで登録にしたときも、入力欄の所に結果を出す。"""
+    from types import SimpleNamespace
+    from feedback_app import gui_multi
+
+    class Var:
+        def __init__(self, value=""): self.value = value
+        def get(self): return self.value
+        def set(self, value): self.value = value
+
+    led = SensorLedger(tmp_path / "sensors.csv")
+    led.register("3", "11110003")
+    tab = SimpleNamespace(app=SimpleNamespace(ledger=led, log=lambda m: None, root=SimpleNamespace(bell=lambda: None)),
+                          pending=[], idle_text="センサを置いてください", serial_var=Var(), number_var=Var(), queue_var=Var(),
+                          entry=SimpleNamespace(state=lambda s: None, focus_set=lambda: None))
+    tab._show_pending = lambda: gui_multi.RegisterTab._show_pending(tab)
+    tab.refresh = lambda highlight=None: tab._show_pending()
+
+    gui_multi.RegisterTab.on_serial(tab, "11110003", 1)
+    assert tab.serial_var.get() == "センサ 11110003 は登録済み (管理番号 3)"
+    gui_multi.RegisterTab.on_serial(tab, "11110004", 1)
+    gui_multi.RegisterTab.on_serial(tab, "11110005", 2)
+    assert tab.serial_var.get() == "センサ 11110004 の管理番号:" and "11110005" in tab.queue_var.get()
+    tab.number_var.set("4")
+    gui_multi.RegisterTab.register(tab)
+    assert led.number_of("11110004") == "4" and tab.serial_var.get() == "センサ 11110005 の管理番号:"
+    gui_multi.RegisterTab.skip(tab)
+    assert led.number_of("11110005") is None and tab.serial_var.get().startswith("センサ 11110005 はあとで登録します")

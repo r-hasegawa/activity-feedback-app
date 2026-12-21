@@ -107,7 +107,7 @@ templates/事業者名/
 
 文章には `{name}` (氏名)、`{age}`、`{ex_week}`、`{steps_avg}`、`{period_start}`、`{period_end}` などを差し込める。
 
-**試し刷り**: 画面の「試し刷り」ボタンを押すと、架空のデータで、表示が変わるすべての場合
+**PDF 試作**: 画面の「PDF 試作」ボタンを押すと、架空のデータで、表示が変わるすべての場合
 (両方達成・片方だけ・未達成・65歳以上・データなし) の PDF を `output/preview/` に作る。
 印刷の余白 (`margin`、mm) にかかる部品があれば、ログに注意を出す。
 位置合わせには、10mm の目盛りと余白の線を重ねた PDF が使える。
@@ -133,7 +133,7 @@ venv/bin/python tools/preview_template.py templates/事業者名 --guides
 | `feedback_app/device.py` | USB 通信トレイとの通信・データ抽出 |
 | `feedback_app/rawdata.py` | 生データの保存・読み込み・時刻順への変換 |
 | `feedback_app/export.py` | CSV 作成 |
-| `feedback_app/report/` | 0補正・日ごとの集計・7日間の選び方 (`feedback_data.py`)・グラフ (`charts.py`)・テンプレートから PDF 作成 (`template.py`)・試し刷り (`preview.py`) |
+| `feedback_app/report/` | 0補正・日ごとの集計・7日間の選び方 (`feedback_data.py`)・グラフ (`charts.py`)・テンプレートから PDF 作成 (`template.py`)・PDF 試作 (`preview.py`) |
 | `feedback_app/pipeline.py` | 生データ → CSV → PDF |
 | `feedback_app/tray_watch.py` | 通信トレイ1台ごとの見張り (置かれたら抽出、外されたら次へ。抜き差しに追従) |
 | `feedback_app/sensors.py` | センサ台帳 (管理番号 ↔ シリアル番号) |
@@ -145,7 +145,7 @@ venv/bin/python tools/preview_template.py templates/事業者名 --guides
 | `tools/probe_tray.py` | USB 通信トレイの動作確認 |
 | `tools/probe_multi.py` | つながっている全トレイで同時に抽出する確認 |
 | `tools/download.py` | 画面なしで抽出だけ行う |
-| `tools/preview_template.py` | テンプレートの試し刷り (画面なし) |
+| `tools/preview_template.py` | テンプレートの PDF 試作 (画面なし) |
 
 ## テスト
 

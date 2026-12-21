@@ -9,7 +9,7 @@ template.json の形 (位置と大きさは mm、左上が原点):
 {
   "name": "表示名",
   "paper": {"size": "A4", "orientation": "landscape"},   # size: A3 A4 A5 B4 B5 Letter / または {"width": mm, "height": mm}
-  "margin": 5,                                           # 印刷の余白の目安 (mm)。はみ出すと試し刷りで警告
+  "margin": 5,                                           # 印刷の余白の目安 (mm)。はみ出すと PDF 試作で警告
   "font": "fonts/xxx.ttf",                               # 任意
   "pages": {
     "report":  {"elements": [...]},                      # 通常のレポート

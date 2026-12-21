@@ -20,7 +20,7 @@ from .report.preview import preview
 from .report.template import TemplateError, list_templates
 from .sensors import SensorError, SensorLedger
 from .tray_watch import TrayManager
-from .gui_multi import BatchTab, Dispatcher, RegisterTab, StartTab
+from .gui_multi import BatchTab, Dispatcher, RegisterTab, StartTab, wrap_to_width
 
 PAD = {"padx": 8, "pady": 4}
 
@@ -114,7 +114,7 @@ class App:
         self.template_combo = ttk.Combobox(tbox, textvariable=self.template_name, state="readonly", width=40)
         self.template_combo.pack(side="left", padx=8, pady=6)
         self.template_combo.bind("<<ComboboxSelected>>", lambda _e: self._template_changed())
-        self.btn_preview = ttk.Button(tbox, text="試し刷り", command=self.preview_template)
+        self.btn_preview = ttk.Button(tbox, text="PDF 試作", command=self.preview_template)
         self.btn_preview.pack(side="left", padx=4)
         ttk.Button(tbox, text="再読み込み", command=self.reload_templates).pack(side="left", padx=4)
         self.correction = tk.BooleanVar(value=True)
@@ -188,14 +188,14 @@ class App:
         form.pack(fill="x", padx=12, pady=(12, 6))
         self.name = tk.StringVar()
         self.subject_id = tk.StringVar()
-        self.birth = tk.StringVar()
+        self.birth = [tk.StringVar(), tk.StringVar(), tk.StringVar()]   # 年・月・日
         self.gender = tk.IntVar(value=0)
         self.height = tk.StringVar()
         self.weight = tk.StringVar()
-        self._entry(form, 0, "氏名", self.name, 24, "PDF に印字します (上の「名前」が「氏名」のとき)")
+        self._entry(form, 0, "氏名", self.name, 16, "「名前: 氏名」のとき PDF に印字")
         self._entry(form, 1, "ID", self.subject_id, 16,
-                    "上の「名前」が「ID」のときは PDF に印字します。CSV のファイル名にも使います (空ならシリアル番号)")
-        self._entry(form, 2, "生年月日", self.birth, 12, "例: 1960/04/01")
+                    "「名前: ID」のとき PDF に印字。CSV のファイル名にも使用")
+        self._birth_entry(form, 2)
         ttk.Label(form, text="性別").grid(row=3, column=0, sticky="w", **PAD)
         g = ttk.Frame(form)
         g.grid(row=3, column=1, columnspan=2, sticky="w")
@@ -205,6 +205,7 @@ class App:
         self._entry(form, 5, "体重 (kg)", self.weight, 6)
         ttk.Button(form, text="テスト用の人を入れる", command=self.fill_test_person).grid(
             row=5, column=2, sticky="e", padx=8, pady=4)
+        form.columnconfigure(2, weight=1)    # 説明文の列は、枠の残りの幅で折り返す
 
         buttons = ttk.Frame(root)
         buttons.pack(fill="x", padx=12, pady=6)
@@ -219,8 +220,8 @@ class App:
 
         self.progress = ttk.Progressbar(root, mode="determinate", maximum=1)
         self.progress.pack(fill="x", padx=12, pady=(6, 0))
-        self.status = tk.StringVar(value="活動量計を USB 通信トレイに置いて、上のボタンを押してください")
-        ttk.Label(root, textvariable=self.status).pack(anchor="w", padx=12)
+        self.status = tk.StringVar(value="通信トレイをパソコンにつないで、上のボタンを押してください")
+        wrap_to_width(ttk.Label(root, textvariable=self.status)).pack(fill="x", padx=12)
 
     # ------------------------------------------------------------ タブと通信トレイの見張り
 
@@ -319,14 +320,15 @@ class App:
             messagebox.showwarning("確認", "レポートのテンプレートを選んでください")
         return tpl
 
-    TEST_PERSON = {"name": "山田 太郎", "id": "TEST", "birth": "2000/04/01", "gender": 0, "height": "175", "weight": "65"}
+    TEST_PERSON = {"name": "山田 太郎", "id": "TEST", "birth": ("2000", "4", "1"), "gender": 0, "height": "175", "weight": "65"}
 
     def fill_test_person(self):
         """動作確認用に、決まったテスト用の人を一度に入れる。"""
         t = self.TEST_PERSON
         self.name.set(t["name"])
         self.subject_id.set(t["id"])
-        self.birth.set(t["birth"])
+        for var, value in zip(self.birth, t["birth"]):
+            var.set(value)
         self.gender.set(t["gender"])
         self.height.set(t["height"])
         self.weight.set(t["weight"])
@@ -420,7 +422,7 @@ class App:
             return
 
         def task():
-            self.events.put(("status", f"「{tpl.name}」の試し刷りを作っています…"))
+            self.events.put(("status", f"「{tpl.name}」の試作 PDF を作っています…"))
             out = paths.output_dir() / "preview" / tpl.id
             made, warnings = preview(tpl, out, paths.default_font())
             for w in warnings:
@@ -458,11 +460,31 @@ class App:
 
         finish()
 
+    def _birth_entry(self, parent, row):
+        """生年月日: 西暦・月・日の3つの欄。数字だけ入り、欄が埋まったら次の欄へ進む。"""
+        ttk.Label(parent, text="生年月日").grid(row=row, column=0, sticky="w", **PAD)
+        box = ttk.Frame(parent)
+        box.grid(row=row, column=1, sticky="w", **PAD)
+        entries = []
+        for i, (var, digits) in enumerate(zip(self.birth, (4, 2, 2))):
+            if i:
+                ttk.Label(box, text="/").pack(side="left", padx=4)
+            check = (box.register(lambda text, n=digits: text.isdigit() and len(text) <= n or text == ""), "%P")
+            entry = ttk.Entry(box, textvariable=var, width=digits + 1, validate="key", validatecommand=check)
+            entry.pack(side="left")
+            entries.append(entry)
+        for entry, var, digits, following in zip(entries[:2], self.birth, (4, 2), entries[1:]):
+            # 打って欄が埋まったときだけ進む (「テスト用の人を入れる」で値を入れたときは動かない)
+            entry.bind("<KeyRelease>", lambda e, v=var, n=digits, nxt=following:
+                       nxt.focus_set() if e.char.isdigit() and len(v.get()) == n else None)
+        wrap_to_width(ttk.Label(parent, text="西暦 / 月 / 日 (例: 1960 / 4 / 1)", foreground="gray")).grid(
+            row=row, column=2, sticky="ew", padx=(0, 8))
+
     def _entry(self, parent, row, label, var, width, hint=""):
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", **PAD)
         ttk.Entry(parent, textvariable=var, width=width).grid(row=row, column=1, sticky="w", **PAD)
         if hint:
-            ttk.Label(parent, text=hint, foreground="gray").grid(row=row, column=2, sticky="w")
+            wrap_to_width(ttk.Label(parent, text=hint, foreground="gray")).grid(row=row, column=2, sticky="ew", padx=(0, 8))
 
     # ------------------------------------------------------------ 入力チェック
 
@@ -473,11 +495,11 @@ class App:
             problems.append("氏名を入力してください")
         birth = None
         try:
-            birth = datetime.strptime(self.birth.get().strip(), "%Y/%m/%d").date()
+            birth = date(*(int(v.get()) for v in self.birth))
             if not date(1900, 1, 1) <= birth <= date.today():
                 raise ValueError
         except ValueError:
-            problems.append("生年月日を 1960/4/1 の形で入力してください")
+            problems.append("生年月日を 西暦 / 月 / 日 の数字で入力してください (例: 1960 / 4 / 1)")
         height = self._int(self.height.get(), 50, 250)
         if height is None:
             problems.append("身長を cm の整数で入力してください (50〜250)")
@@ -614,8 +636,8 @@ class App:
                     if fresh and self.auto_print.get():
                         self.print_pdfs([pdf], auto=True)
                 elif kind == "previewed":
-                    self.status.set("試し刷りを作りました")
-                    self._log(f"試し刷り: {value.parent}")
+                    self.status.set("試作 PDF を作りました")
+                    self._log(f"試作 PDF: {value.parent}")
                     open_in_file_manager(value)
                 elif kind == "tray":
                     no, st, msg, pr = value

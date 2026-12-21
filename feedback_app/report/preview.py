@@ -1,4 +1,4 @@
-"""テンプレートの試し刷り: 架空のデータで、表示が変わるすべての場合の PDF を作る。"""
+"""テンプレートの PDF 試作: 架空のデータで、表示が変わるすべての場合の PDF を作る。"""
 from __future__ import annotations
 
 from pathlib import Path

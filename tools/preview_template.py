@@ -1,4 +1,4 @@
-"""テンプレートの試し刷り。架空のデータで、表示が変わるすべての場合の PDF を作る。
+"""テンプレートの PDF 試作。架空のデータで、表示が変わるすべての場合の PDF を作る。
 
     venv/bin/python tools/preview_template.py templates/xxx          # output/preview/xxx/ に作る
     venv/bin/python tools/preview_template.py templates/xxx --guides # 10mm の目盛りと印刷の余白を重ねる

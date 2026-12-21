@@ -220,7 +220,7 @@ class Tray:
         """path を指定しなければ、見つかった最初のトレイを開く。"""
         found = self.find()
         if not found:
-            raise DeviceError("USB 通信トレイが見つかりません。USB ケーブルの接続を確認してください。")
+            raise DeviceError("USB 通信トレイが見つかりません。パソコンに挿してから、もう一度ボタンを押してください。")
         info = next((f for f in found if f["path"] == path), None) if path else found[0]
         if info is None:
             raise DeviceError("USB 通信トレイが外されました。USB ケーブルの接続を確認してください。")
