@@ -424,3 +424,31 @@ def test_overwrite_mode_reads_days_from_oldest_slot_around_the_ring(fake):
     spans = sorted(SlotTray.reads)
     assert spans[0][0] == device.DATA_ADDRESS and all(a + n == b for (a, n), (b, _) in zip(spans, spans[1:]))
     assert spans[-1][0] + spans[-1][1] == device.DATA_ADDRESS + 3 * DAY_BYTES
+
+
+def test_tray_tag_is_last_six_of_usb_serial():
+    """画面でトレイに添える目印はシリアル番号の末尾 6 桁。シリアル番号が無いトレイ (Windows の & 入りの番号や path) は空。"""
+    assert device.tray_tag({"serial_number": "BC007F833A", "key": "BC007F833A"}) == "7F833A"
+    assert device.tray_tag({"key": "USB\\VID_0590&PID_0094\\BC00620FAD"}) == "620FAD"
+    assert device.tray_tag({"key": "USB\\VID_0590&PID_0094\\5&2C3A1B&0&3"}) == ""
+    assert device.tray_tag({"key": b"\\\\?\\hid#vid_0590&pid_0094#7&1&0&0000#{4d1e55b2}"}) == ""
+    assert device.tray_tag({"serial_number": "", "key": "DevSrvsID:4296765737"}) == ""
+
+
+def test_manager_reports_tray_tags(fake):
+    """トレイが増減したときの知らせは 番号 → 目印。"""
+    class SerialTray(FakeTray):
+        @classmethod
+        def find(cls):
+            return [{"path": p, "key": p.decode(), "serial_number": p.decode()} for p in sorted(cls.plugged)]
+
+    device.Tray = SerialTray
+    seen = []
+    mgr = tray_watch.TrayManager(None, lambda *a: None, on_trays=lambda trays: seen.append(trays))
+    SerialTray.plugged = {b"BC007F833A", b"BC007FAD9C"}
+    mgr.start()
+    try:
+        _until(lambda: seen and len(seen[-1]) == 2, 10)
+        assert sorted(seen[-1].values()) == ["7F833A", "7FAD9C"] and sorted(seen[-1]) == [1, 2]
+    finally:
+        mgr.stop()

@@ -191,10 +191,11 @@ class TrayManager:
     """トレイの抜き差しを見て、見張り役を増やしたり減らしたりする。"""
 
     def __init__(self, handler: Handler, on_state: StateCallback,
-                 on_trays: Callable[[list[int]], None] | None = None):
+                 on_trays: Callable[[dict[int, str]], None] | None = None):
         self.handler, self.on_state, self.on_trays = handler, on_state, on_trays
         self.watchers: dict[bytes, TrayWatcher] = {}
         self.numbers: dict = {}   # トレイの印 (USB のシリアル番号など) → トレイ番号 (挿し直しても同じ番号)
+        self.tags: dict[int, str] = {}   # トレイ番号 → 画面で添える目印 (シリアル番号の末尾。読めなければ "")
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -235,10 +236,12 @@ class TrayManager:
                 path = info["path"]
                 if path not in self.watchers:
                     no = self.numbers.setdefault(info.get("key") or path, len(self.numbers) + 1)
+                    self.tags[no] = device.tray_tag(info)
                     w = TrayWatcher(no, path, self.handler, self.on_state)
                     w.start()                 # 動かしてから登録する (止めるときに、動く前のものを待たないように)
                     self.watchers[path] = w
                     changed = True
             if changed and self.on_trays:
-                self.on_trays(sorted(w.tray_no for w in self.watchers.values()))
+                # 今つながっているトレイの 番号 → 目印
+                self.on_trays({no: self.tags.get(no, "") for no in sorted(w.tray_no for w in self.watchers.values())})
             self._stop.wait(SCAN_SEC)

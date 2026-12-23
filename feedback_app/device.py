@@ -149,6 +149,23 @@ def windows_trays() -> list[dict]:
     return [{"path": p.encode("utf-8"), "key": _windows_usb_id(cfgmgr, p)} for p in paths]
 
 
+TAG_DIGITS = 6
+
+
+def tray_tag(info: dict) -> str:
+    """画面でトレイ番号に添える目印: USB のシリアル番号の末尾 6 桁 (本体に印字は無いので、必要なら自分で書いておく)。
+
+    Mac などは hidapi の serial_number。Windows は機器の ID (USB\\VID_…&PID_…\\シリアル番号) の最後の部分。
+    シリアル番号を持たないトレイでは、Windows がその部分に & 入りの番号を作るので使わない。読めなければ ""。
+    """
+    serial = info.get("serial_number") or ""
+    key = info.get("key")
+    if not serial and isinstance(key, str) and key.upper().startswith("USB\\"):
+        last = key.rsplit("\\", 1)[-1]
+        serial = "" if "&" in last else last
+    return serial[-TAG_DIGITS:]
+
+
 def _windows_usb_id(cfgmgr, interface_path: str) -> str:
     """HID の path から、親の USB 機器の ID (USB\\VID_…&PID_…\\シリアル番号) を Windows の機器一覧で引く。
 

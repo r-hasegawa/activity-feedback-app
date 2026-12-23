@@ -49,6 +49,8 @@ class TrayPanel(ttk.LabelFrame):
     def __init__(self, parent, on_reconnect=None):
         super().__init__(parent, text="USB 通信トレイ")
         self.rows: dict[int, tuple[tk.StringVar, ttk.Progressbar, ttk.Label]] = {}
+        self.tags: dict[int, str] = {}           # トレイ番号 → 目印 (シリアル番号の末尾)
+        self.names: dict[int, ttk.Label] = {}    # トレイ番号 → 「トレイ1 (7F833A)」の表示
         if on_reconnect:
             bar = ttk.Frame(self)
             bar.pack(fill="x", padx=8, pady=(2, 0))
@@ -62,24 +64,36 @@ class TrayPanel(ttk.LabelFrame):
         for _var, _bar, label in self.rows.values():
             label.master.destroy()
         self.rows.clear()
+        self.names.clear()
+        self.tags.clear()
         self.none.configure(text="つなぎ直しています…")
         self.none.pack(fill="x", padx=8, pady=4)
 
     def reconnected(self):
         self.none.configure(text=self.SEARCHING)
 
-    def set_trays(self, numbers: list[int]):
+    @staticmethod
+    def tray_name(no: int, tag: str) -> str:
+        return f"トレイ{no} ({tag})" if tag else f"トレイ{no}"
+
+    def set_trays(self, trays: dict[int, str]):
+        """今つながっているトレイ (番号 → 目印)。"""
+        self.tags.update(trays)
+        for no, label in self.names.items():
+            label.configure(text=self.tray_name(no, self.tags.get(no, "")))
         for no in list(self.rows):
-            if no not in numbers:
+            if no not in trays:
                 self.update_tray(no, "gone", "", 0)
-        self.none.pack_forget() if numbers or self.rows else None
+        self.none.pack_forget() if trays or self.rows else None
 
     def update_tray(self, no: int, state: str, message: str, progress: float):
         if no not in self.rows:
             self.none.pack_forget()
             frame = ttk.Frame(self)
             frame.pack(fill="x", padx=8, pady=2)
-            ttk.Label(frame, text=f"トレイ{no}", width=7).pack(side="left")
+            name = ttk.Label(frame, text=self.tray_name(no, self.tags.get(no, "")), width=16)
+            name.pack(side="left")
+            self.names[no] = name
             bar = ttk.Progressbar(frame, length=140, maximum=1)
             bar.pack(side="left", padx=6)
             var = tk.StringVar()
